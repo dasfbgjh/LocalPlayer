@@ -1,0 +1,16 @@
+{
+  "name": "music-sdk-bundle",
+  "private": true,
+  "version": "1.0.0",
+  "description": "把 lx-music 的 musicSdk 搜索模块打包成单个浏览器可直接使用的 js 文件",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "buffer": "^6.0.3",
+    "crypto-js": "^4.2.0",
+    "esbuild": "^0.28.2",
+    "pako": "^2.2.0"
+  }
+}

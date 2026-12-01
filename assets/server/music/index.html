@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="color-scheme" content="light dark">
+    <title>在线音乐</title>
+    <script>
+        (function () {
+            'use strict';
+
+            // 深浅模式：默认跟随系统（prefers-color-scheme），
+            // 宿主可通过 __lxSetTheme('dark' | 'light' | 'auto') 覆盖，
+            // 页面内需要感知切换时可调用 __lxTheme.bind(handler) 绑定回调
+            var query = window.matchMedia('(prefers-color-scheme: dark)');
+            var forced = null;
+            var handlers = [];
+
+            function current() {
+                if (forced !== null) return forced;
+                return query.matches ? 'dark' : 'light';
+            }
+
+            function apply() {
+                var mode = current();
+                document.documentElement.setAttribute('data-theme', mode);
+                for (var i = 0; i < handlers.length; i += 1) {
+                    try {
+                        handlers[i](mode);
+                    } catch (e) {
+                    }
+                }
+            }
+
+            window.__lxTheme = {
+                mode: function () {
+                    return current();
+                },
+                isDark: function () {
+                    return current() === 'dark';
+                },
+                // 绑定模式变化回调，返回取消绑定的函数
+                bind: function (handler) {
+                    if (typeof handler !== 'function') return function () { };
+                    handlers.push(handler);
+                    return function () {
+                        var index = handlers.indexOf(handler);
+                        if (index >= 0) handlers.splice(index, 1);
+                    };
+                }
+            };
+
+            window.__lxSetTheme = function (mode) {
+                forced = mode === 'dark' || mode === 'light' ? mode : null;
+                apply();
+            };
+
+            apply();
+
+            // 页面启动即向宿主查询当前深浅模式，宿主收到后回推 __lxSetTheme
+            var queryHostTheme = function () {
+                try {
+                    if (window.LxHost && window.LxHost.postMessage) {
+                        window.LxHost.postMessage(JSON.stringify({ type: 'getTheme' }));
+                        return true;
+                    }
+                } catch (e) {
+                }
+                return false;
+            };
+            // 通道尚未注入时，等文档就绪后再查一次
+            if (!queryHostTheme() && document.addEventListener) {
+                document.addEventListener('DOMContentLoaded', queryHostTheme);
+            }
+
+            var onSystemChange = function () {
+                if (forced === null) apply();
+            };
+            if (query.addEventListener) {
+                query.addEventListener('change', onSystemChange);
+            } else if (query.addListener) {
+                query.addListener(onSystemChange);
+            }
+        })();
+    </script>
+</head>
+
+<body>
+    <section id="view-loading" class="state">
+        <div class="spinner"></div>
+        <p id="loading-text">正在加载音源…</p>
+    </section>
+
+    <section id="view-error" class="state" hidden>
+        <div class="state-icon">!</div>
+        <h2 id="error-title">音源加载失败</h2>
+        <p id="error-message"></p>
+        <div class="state-actions">
+            <button id="btn-retry" class="primary">重试</button>
+            <button id="btn-manage-error" class="ghost">管理音源</button>
+        </div>
+    </section>
+
+    <section id="view-ready" hidden>
+        <div class="search-row">
+            <div class="search-field">
+                <input id="search-input" type="search" placeholder="搜索歌曲、歌手" autocomplete="off">
+                <ul id="tip-list" class="tip-list" hidden></ul>
+            </div>
+            <button id="btn-search" class="primary">搜索</button>
+        </div>
+
+        <div id="source-radios" class="source-radios"></div>
+
+        <div id="notice" class="notice" hidden></div>
+        <div id="result-empty" class="empty">
+            <div class="empty-icon">♪</div>
+            <p id="result-empty-text" class="empty-text">输入关键词，搜索歌曲、歌手</p>
+        </div>
+        <div id="result-list"></div>
+
+        <div id="pager" class="pager" hidden>
+            <button id="btn-prev" class="pager-btn" type="button">上一页</button>
+            <span id="pager-info" class="pager-info"></span>
+            <button id="btn-next" class="pager-btn" type="button">下一页</button>
+        </div>
+
+        <div id="player-card" class="player-card" hidden>
+            <div id="lyric-panel" class="lyric-panel" hidden>
+                <div id="lyric-list" class="lyric-list" hidden></div>
+                <div id="lyric-empty" class="lyric-empty">暂无歌词</div>
+            </div>
+            <div class="pc-main">
+                <div id="pc-cover" class="pc-cover">
+                    <span id="pc-cover-note" class="pc-cover-note">♫</span>
+                    <img id="pc-cover-img" class="pc-cover-img" alt="" hidden>
+                </div>
+                <div class="pc-info">
+                    <div class="now-title" id="now-title"></div>
+                    <div class="now-sub" id="now-sub"></div>
+                </div>
+                <button id="btn-lyric" class="pc-lyric" aria-label="歌词">词</button>
+                <button id="btn-play" class="pc-toggle" aria-label="播放或暂停">▶</button>
+            </div>
+            <div class="pc-progress">
+                <span id="time-cur" class="pc-time">00:00</span>
+                <div id="progress" class="pc-bar">
+                    <div id="progress-fill" class="pc-fill"></div>
+                </div>
+                <span id="time-dur" class="pc-time">00:00</span>
+            </div>
+            <audio id="player" preload="none"></audio>
+        </div>
+    </section>
+
+    <div id="quality-sheet" class="sheet-mask" hidden>
+        <div class="sheet">
+            <div class="sheet-title">选择音质</div>
+            <div id="quality-song" class="sheet-sub"></div>
+            <div id="quality-options" class="quality-options"></div>
+            <div class="sheet-actions">
+                <button id="btn-quality-cancel" class="ghost">取消</button>
+                <button id="btn-quality-confirm" class="primary">下载</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            'use strict';
+
+            // 页面主动向宿主请求资源源码字符串，拿到后自行注入 style / 执行脚本，
+            // 避免 WebView 相对路径加载失败，也避免宿主在页面里注入逻辑
+            var STYLE_CHANNEL = 'LxStyle';
+            var SCRIPT_CHANNEL = 'LxScript';
+            var TIMEOUT = 10000;
+
+            var seq = 0;
+            var pending = {};
+            var bootFailed = false;
+
+            function byId(id) {
+                return document.getElementById(id);
+            }
+
+            function describe(err) {
+                if (!err) return '未知错误';
+                if (typeof err === 'string') return err;
+                return err.message || String(err);
+            }
+
+            function fail(title, message) {
+                bootFailed = true;
+                byId('view-loading').hidden = true;
+                byId('view-ready').hidden = true;
+                byId('error-title').textContent = title;
+                byId('error-message').textContent = message || '';
+                byId('view-error').hidden = false;
+            }
+
+            // 按文件名向指定通道请求源码，返回 Promise<string>
+            function fetchSource(channel, name) {
+                return new Promise(function (resolve, reject) {
+                    var id = ++seq;
+                    var timer = setTimeout(function () {
+                        if (!pending[id]) return;
+                        delete pending[id];
+                        reject(new Error('请求超时：' + name));
+                    }, TIMEOUT);
+
+                    pending[id] = {
+                        resolve: function (content) {
+                            clearTimeout(timer);
+                            resolve(content);
+                        },
+                        reject: function (err) {
+                            clearTimeout(timer);
+                            reject(err);
+                        }
+                    };
+
+                    try {
+                        window[channel].postMessage(JSON.stringify({ id: id, name: name }));
+                    } catch (e) {
+                        delete pending[id];
+                        clearTimeout(timer);
+                        reject(new Error('宿主未提供 ' + channel + ' 通道'));
+                    }
+                });
+            }
+
+            // 宿主按请求 id 回包源码字符串或错误信息
+            window.__lxAssetResponse = function (id, payload) {
+                var item = pending[id];
+                if (!item) return;
+                delete pending[id];
+
+                var data = payload || {};
+                if (data.error) item.reject(new Error(data.error));
+                else item.resolve(data.content || '');
+            };
+
+            function addStyle(css) {
+                var style = document.createElement('style');
+                style.textContent = css;
+                document.head.appendChild(style);
+            }
+
+            // 间接 eval 让脚本运行在全局作用域，保证 globalThis.lx 对后续脚本可见
+            function runScript(code) {
+                (0, eval)(code);
+            }
+
+            function start() {
+                bootFailed = false;
+                byId('view-error').hidden = true;
+                byId('view-ready').hidden = true;
+                byId('view-loading').hidden = false;
+                byId('loading-text').textContent = '正在加载页面资源…';
+
+                fetchSource(STYLE_CHANNEL, 'index.css')
+                    .then(addStyle)
+                    .then(function () { return fetchSource(SCRIPT_CHANNEL, 'lx_host.js'); })
+                    .then(runScript)
+                    .then(function () { return fetchSource(SCRIPT_CHANNEL, 'music_sdk.js'); })
+                    .then(runScript)
+                    .then(function () { return fetchSource(SCRIPT_CHANNEL, 'index.js'); })
+                    .then(runScript)
+                    .catch(function (err) {
+                        fail('页面资源加载失败', describe(err));
+                    });
+            }
+
+            // 页面脚本未加载成功时，重试按钮只负责重启资源加载
+            byId('btn-retry').addEventListener('click', function () {
+                if (!bootFailed) return;
+                start();
+            });
+
+            start();
+        })();
+    </script>
+
+</body>
+
+</html>
