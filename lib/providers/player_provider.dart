@@ -4,6 +4,7 @@ import '../models/song_model.dart';
 import '../models/play_mode.dart';
 import '../models/lyric_model.dart';
 import '../services/audio_player_service.dart';
+import '../services/app_logger.dart';
 import '../services/lyric_service.dart';
 import '../services/playback_coordinator.dart';
 import '../services/recently_played_service.dart';
@@ -79,10 +80,19 @@ class PlayerProvider with ChangeNotifier {
     _songSub = _playerService.songStream.listen((_) {
       _syncCurrentSong();
     });
+
+    AppLog.info(
+      '播放器初始化完成：队列 ${_queue.length} 首，模式 ${_playMode.displayName}',
+      tag: '播放',
+    );
   }
 
   Future<void> playSongs(List<SongModel> songs, {int startIndex = 0}) async {
     if (songs.isEmpty) return;
+    AppLog.info(
+      '开始播放歌单：共 ${songs.length} 首，从 ${songs[startIndex].title} 开始',
+      tag: '播放',
+    );
 
     _queue = songs;
     _currentIndex = startIndex;
@@ -206,12 +216,14 @@ class PlayerProvider with ChangeNotifier {
   void startSleepTimer(int minutes) {
     _sleepTimer?.cancel();
     _sleepTimerMinutes = minutes;
+    AppLog.info('开启睡眠定时：$minutes 分钟', tag: '播放');
     notifyListeners();
 
     _sleepTimer = Timer(Duration(minutes: minutes), () async {
       _sleepTimer = null;
       _sleepTimerMinutes = null;
       _sleepTimerFiredCount++;
+      AppLog.info('睡眠定时结束，暂停播放', tag: '播放');
       await pause();
       notifyListeners();
     });
@@ -221,6 +233,7 @@ class PlayerProvider with ChangeNotifier {
     _sleepTimer?.cancel();
     _sleepTimer = null;
     if (_sleepTimerMinutes == null) return;
+    AppLog.debug('取消睡眠定时', tag: '播放');
     _sleepTimerMinutes = null;
     notifyListeners();
   }
@@ -278,8 +291,15 @@ class PlayerProvider with ChangeNotifier {
     LyricModel? lyric;
     try {
       lyric = await _lyricService.loadLyric(song.path);
-    } catch (e) {
+      AppLog.debug(
+        lyric == null
+            ? '未找到歌词：${song.title}'
+            : '歌词加载成功：${song.title}（${lyric.lines.length} 行）',
+        tag: '歌词',
+      );
+    } catch (e, s) {
       lyric = null;
+      AppLog.warn('歌词加载失败：${song.title}', tag: '歌词', error: e, stackTrace: s);
     }
 
     if (requestId != _lyricRequestId) return;

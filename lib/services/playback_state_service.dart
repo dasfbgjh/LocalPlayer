@@ -1,6 +1,10 @@
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:sqflite/sqflite.dart';
+
 import '../models/song_model.dart';
+import 'app_logger.dart';
+import 'storage/app_database.dart';
 
 // 恢复用的播放现场：队列、当前曲目下标、该曲目的播放进度
 class PlaybackSnapshot {
@@ -18,23 +22,37 @@ class PlaybackSnapshot {
 }
 
 // 音乐播放队列与当前歌曲进度的持久化。
-// 队列变化少、体积大，进度变化频繁、体积小，两者分开存，避免每次写进度都重写整个队列。
+// 队列变化少、体积大，进度变化频繁、体积小，两者分开存，
+// 进度只更新状态表里的几行，不再重写整个队列。
 class PlaybackStateService {
-  static const String _queueKey = 'music_queue_songs';
-  static const String _indexKey = 'music_queue_index';
-  static const String _songIdKey = 'music_progress_song_id';
-  static const String _positionKey = 'music_progress_position_ms';
+  static const String _queueIndexKey = 'queue_index';
+  static const String _progressSongIdKey = 'progress_song_id';
+  static const String _progressIndexKey = 'progress_index';
+  static const String _progressPositionKey = 'progress_position_ms';
 
   static Future<void> saveQueue(List<SongModel> songs, int index) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _queueKey,
-        json.encode(songs.map((song) => song.toJson()).toList()),
-      );
-      await prefs.setInt(_indexKey, index);
-    } catch (_) {
-      // 写入失败不影响当前播放
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        await txn.delete('playback_queue');
+
+        if (songs.isNotEmpty) {
+          final batch = txn.batch();
+          for (var i = 0; i < songs.length; i++) {
+            batch.insert('playback_queue', {
+              'position': i,
+              'song_id': songs[i].id,
+              'data': jsonEncode(songs[i].toJson()),
+            });
+          }
+          await batch.commit(noResult: true);
+        }
+
+        await _writeState(txn, _queueIndexKey, index);
+      });
+      AppLog.debug('保存播放队列：${songs.length} 首，当前索引 $index', tag: '播放');
+    } catch (e, s) {
+      AppLog.warn('保存播放队列失败', tag: '播放', error: e, stackTrace: s);
     }
   }
 
@@ -44,48 +62,83 @@ class PlaybackStateService {
     required int positionMs,
   }) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_songIdKey, songId);
-      await prefs.setInt(_indexKey, index);
-      await prefs.setInt(_positionKey, positionMs);
-    } catch (_) {
-      // 写入失败不影响当前播放
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        await _writeState(txn, _progressSongIdKey, songId);
+        await _writeState(txn, _progressIndexKey, index);
+        await _writeState(txn, _progressPositionKey, positionMs);
+      });
+    } catch (e, s) {
+      AppLog.warn('保存播放进度失败', tag: '播放', error: e, stackTrace: s);
     }
   }
 
   static Future<PlaybackSnapshot?> load() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final rawQueue = prefs.getString(_queueKey);
-      if (rawQueue == null || rawQueue.isEmpty) return null;
+      final db = await AppDatabase.instance;
+      final queueRows =
+          await db.query('playback_queue', orderBy: 'position ASC');
+      if (queueRows.isEmpty) return null;
 
-      final List<dynamic> jsonList = json.decode(rawQueue);
-      final songs = jsonList
-          .map((item) => SongModel.fromJson(item as Map<String, dynamic>))
-          .toList();
+      final songs = <SongModel>[];
+      for (final row in queueRows) {
+        final song = _songFromData(row['data']);
+        if (song != null) songs.add(song);
+      }
       if (songs.isEmpty) return null;
+
+      final stateRows = await db.query('playback_state');
+      final state = <String, int>{};
+      for (final row in stateRows) {
+        final value = int.tryParse(row['value'] as String? ?? '');
+        if (value != null) state[row['key'] as String] = value;
+      }
 
       return PlaybackSnapshot(
         songs: songs,
-        index: prefs.getInt(_indexKey) ?? 0,
-        songId: prefs.getInt(_songIdKey) ?? songs.first.id,
-        positionMs: prefs.getInt(_positionKey) ?? 0,
+        index: state[_progressIndexKey] ?? state[_queueIndexKey] ?? 0,
+        songId: state[_progressSongIdKey] ?? songs.first.id,
+        positionMs: state[_progressPositionKey] ?? 0,
       );
-    } catch (_) {
-      // 数据损坏时按无历史记录处理
+    } catch (e, s) {
+      AppLog.warn('恢复播放现场失败，按无历史记录处理', tag: '播放', error: e, stackTrace: s);
       return null;
     }
   }
 
   static Future<void> clear() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_queueKey);
-      await prefs.remove(_indexKey);
-      await prefs.remove(_songIdKey);
-      await prefs.remove(_positionKey);
-    } catch (_) {
-      // 清理失败时残留数据会在下次恢复时被覆盖
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        await txn.delete('playback_queue');
+        await txn.delete('playback_state');
+      });
+      AppLog.debug('清除播放现场', tag: '播放');
+    } catch (e, s) {
+      AppLog.warn('清除播放现场失败', tag: '播放', error: e, stackTrace: s);
     }
+  }
+
+  static Future<void> _writeState(
+    DatabaseExecutor db,
+    String key,
+    int value,
+  ) async {
+    await db.insert(
+      'playback_state',
+      {'key': key, 'value': value.toString()},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static SongModel? _songFromData(Object? data) {
+    if (data is! String || data.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        return SongModel.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return null;
   }
 }

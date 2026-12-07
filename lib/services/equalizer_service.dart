@@ -1,8 +1,11 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_logger.dart';
+
 class EqualizerPreset {
   final String name;
-  final List<double> bands; // 5-band equalizer: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz
+  final List<double>
+      bands; // 5-band equalizer: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz
 
   const EqualizerPreset({
     required this.name,
@@ -39,7 +42,8 @@ class EqualizerService {
     }
     try {
       final String bandsStr = jsonString;
-      final list = bandsStr.split(',').map((e) => double.tryParse(e) ?? 0.0).toList();
+      final list =
+          bandsStr.split(',').map((e) => double.tryParse(e) ?? 0.0).toList();
       return list;
     } catch (e) {
       return [0.0, 0.0, 0.0, 0.0, 0.0];
@@ -54,16 +58,22 @@ class EqualizerService {
   Future<void> setPresetIndex(int index) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_presetIndexKey, index);
+    final name = index >= 0 && index < EqualizerPreset.presets.length
+        ? EqualizerPreset.presets[index].name
+        : '未知';
+    AppLog.info('均衡器预设切换为：$name（索引 $index）', tag: '均衡器');
   }
 
   Future<void> setCustomBands(List<double> bands) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_customBandsKey, bands.join(','));
+    AppLog.debug('均衡器自定义频段：${bands.join(', ')}', tag: '均衡器');
   }
 
   Future<void> setEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_enabledKey, enabled);
+    AppLog.info('均衡器${enabled ? '已启用' : '已关闭'}', tag: '均衡器');
   }
 
   Future<EqualizerPreset> getCurrentPreset() async {

@@ -5,8 +5,8 @@ import '../../services/music_download_manager.dart';
 import '../../widgets/lp_style.dart';
 
 // 独立的下载任务列表页，进度与结果都集中在这里展示
-class MusicDownloadsScreen extends StatelessWidget {
-  const MusicDownloadsScreen({super.key});
+class MusicDownloadTasksScreen extends StatelessWidget {
+  const MusicDownloadTasksScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -23,7 +23,7 @@ class MusicDownloadsScreen extends StatelessWidget {
             return Column(
               children: [
                 LpPageHeader(
-                  title: '下载管理',
+                  title: '下载任务',
                   subtitle: tasks.isEmpty
                       ? '暂无下载任务'
                       : '共 ${tasks.length} 项 · 进行中 ${manager.activeCount}',

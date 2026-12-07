@@ -186,7 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           LpIconButton(
-            icon: Icons.palette_outlined,
+            icon: Icons.settings,
             size: 21,
             onPressed: () => _showSettings(context),
           ),

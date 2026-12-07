@@ -3,11 +3,22 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'app_logger.dart';
+
 // 给下载完成的音频文件写入标签：封面（专辑图）、歌名、歌手、专辑。
-// 只处理 mp3（ID3v2.3 APIC 帧）与 flac（PICTURE 元数据块），其余格式原样保留。
+// 处理 mp3（ID3v2.3 APIC 帧）、flac（PICTURE 元数据块）与 m4a/mp4（ilst 里的 covr），
+// 其余格式原样保留。
 // 写入过程统一走临时文件，全部成功后才替换原文件，避免中途失败把音频弄坏。
 class AudioTagWriter {
   static const List<int> _flacMagic = <int>[0x66, 0x4C, 0x61, 0x43];
+
+  // 本工具自己维护的 ilst 条目，写入前先丢掉旧值，其余条目原样保留
+  static const Set<String> _managedAtoms = <String>{
+    '©nam',
+    '©ART',
+    '©alb',
+    'covr'
+  };
 
   // 返回是否真的写入了标签，失败不抛异常，交给调用方忽略即可
   static Future<bool> embed({
@@ -18,16 +29,32 @@ class AudioTagWriter {
     Uint8List? cover,
   }) async {
     final file = File(path);
-    if (!await file.exists()) return false;
+    if (!await file.exists()) {
+      AppLog.warn('写入标签失败，文件不存在：$path', tag: '标签');
+      return false;
+    }
 
-    final head = await _readHead(file, 4);
-    if (head.length < 4) return false;
+    final head = await _readHead(file, 12);
+    if (head.length < 8) {
+      AppLog.warn('写入标签失败，文件头过短：$path', tag: '标签');
+      return false;
+    }
 
     final tag = _Tag(title: title, artist: artist, album: album);
 
     // flac 以 fLaC 魔数开头
     if (_startsWith(head, _flacMagic)) {
-      return _writeFlac(file, tag, cover);
+      final result = await _writeFlac(file, tag, cover);
+      AppLog.debug('写入 FLAC 标签：$path（$result）', tag: '标签');
+      return result;
+    }
+    // m4a/mp4 首字节是 box 长度，紧接着的 box 类型是 ftyp/moov/mdat 等
+    final boxType = _ascii4(head, 4);
+    if (const <String>{'ftyp', 'moov', 'mdat', 'free', 'wide', 'skip'}
+        .contains(boxType)) {
+      final result = await _writeMp4(file, tag, cover);
+      AppLog.debug('写入 MP4 标签：$path（$result）', tag: '标签');
+      return result;
     }
     // mp3 可能带 ID3v2 头，也可能是直接以帧同步开头
     final hasId3 = head[0] == 0x49 && head[1] == 0x44 && head[2] == 0x33;
@@ -35,8 +62,11 @@ class AudioTagWriter {
     final hasSync =
         head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 && (head[1] & 0x06) != 0;
     if (hasId3 || hasSync) {
-      return _writeMp3(file, tag, cover);
+      final result = await _writeMp3(file, tag, cover);
+      AppLog.debug('写入 MP3 标签：$path（$result）', tag: '标签');
+      return result;
     }
+    AppLog.debug('不支持写入标签的格式：$path', tag: '标签');
     return false;
   }
 
@@ -150,6 +180,284 @@ class AudioTagWriter {
           if (await temp.exists()) await temp.delete();
         } catch (_) {}
       }
+    }
+  }
+
+  // m4a/mp4 的标签放在 moov.udta.meta.ilst 里：文本项是 UTF-8 的 data box，
+  // 封面是类型 13/14（jpeg/png）的 covr。moov 变大后若音频数据在它后面，需要修正 stco/co64。
+  static Future<bool> _writeMp4(File file, _Tag tag, Uint8List? cover) async {
+    RandomAccessFile? raf;
+    File? temp;
+    try {
+      raf = await file.open();
+      final length = await raf.length();
+
+      // 扫顶层 box，定位 moov，并记录它后面是否还有音频数据
+      var pos = 0;
+      var moovOffset = -1;
+      var moovSize = 0;
+      var dataAfterMoov = false;
+      var fragmented = false;
+      while (pos + 8 <= length) {
+        await raf.setPosition(pos);
+        final head = await raf.read(16);
+        if (head.length < 8) break;
+        final type = _ascii4(head, 4);
+        var size = _readUint32BE(head, 0);
+        var header = 8;
+        if (size == 1) {
+          if (head.length < 16) return false;
+          size = _readUint64BE(head, 8);
+          header = 16;
+        } else if (size == 0) {
+          size = length - pos;
+        }
+        if (size < header || pos + size > length) return false;
+        if (type == 'moov') {
+          moovOffset = pos;
+          moovSize = size;
+        } else if (type == 'mdat' && moovOffset >= 0) {
+          dataAfterMoov = true;
+        } else if (type == 'moof') {
+          // 分片 mp4 的块偏移记在 moof 里，这里改不了，直接放弃避免损坏文件
+          fragmented = true;
+        }
+        pos += size;
+      }
+      if (fragmented || moovOffset < 0 || moovSize <= 0) return false;
+
+      final moov = await _readRange(raf, moovOffset, moovSize);
+      if (moov == null || moov.length < 8) return false;
+
+      final rebuilt = _rebuildMoov(moov, tag, cover);
+      if (rebuilt == null) return false;
+
+      if (dataAfterMoov && rebuilt.length != moov.length) {
+        _shiftChunkOffsets(rebuilt, rebuilt.length - moov.length);
+      }
+
+      temp = File('${file.path}.tagtmp');
+      final sink = temp.openWrite();
+      try {
+        await _copyRange(raf, 0, sink, end: moovOffset);
+        sink.add(rebuilt);
+        await _copyRange(raf, moovOffset + moovSize, sink, end: length);
+      } finally {
+        await sink.flush();
+        await sink.close();
+      }
+
+      await raf.close();
+      raf = null;
+      await file.delete();
+      await temp.rename(file.path);
+      temp = null;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+      if (temp != null) {
+        try {
+          if (await temp.exists()) await temp.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  // 重建 moov：把 udta/meta/ilst 换成带新标签的版本，其它子 box 原样保留
+  static Uint8List? _rebuildMoov(Uint8List moov, _Tag tag, Uint8List? cover) {
+    // moov 头部通常是 8 字节，极少数用 64 位长度时是 16 字节
+    final header = _readUint32BE(moov, 0) == 1 ? 16 : 8;
+    if (moov.length < header) return null;
+    final children = _boxChildren(moov, header, moov.length);
+    if (children == null) return null;
+
+    final items = _tagItems(tag, cover);
+    final out = BytesBuilder(copy: false);
+    var handled = false;
+    for (final child in children) {
+      if (!handled && child.type == 'udta') {
+        handled = true;
+        out.add(_rebuildUdta(child, items));
+      } else {
+        out.add(child.raw);
+      }
+    }
+    // 原文件没有 udta 时新建一个
+    if (!handled) out.add(_buildBox('udta', _metaBox(null, items)));
+    return _buildBox('moov', out.takeBytes());
+  }
+
+  static Uint8List _rebuildUdta(_Mp4Box udta, List<Uint8List> items) {
+    final children = _boxChildren(udta.payload, 0, udta.payload.length);
+    if (children == null) return udta.raw;
+
+    final out = BytesBuilder(copy: false);
+    var handled = false;
+    for (final child in children) {
+      if (!handled && child.type == 'meta') {
+        handled = true;
+        out.add(_metaBox(child.payload, items));
+      } else {
+        out.add(child.raw);
+      }
+    }
+    if (!handled) out.add(_metaBox(null, items));
+    return _buildBox('udta', out.takeBytes());
+  }
+
+  // meta 是 fullbox，前面 4 字节是 version+flags；ilst 之前的 hdlr 必须存在
+  static Uint8List _metaBox(Uint8List? existing, List<Uint8List> items) {
+    final versionFlags = existing != null && existing.length >= 4
+        ? existing.sublist(0, 4)
+        : Uint8List(4);
+    Uint8List? hdlr;
+    final others = <Uint8List>[];
+    final kept = <Uint8List>[];
+
+    if (existing != null) {
+      final children = _boxChildren(existing, 4, existing.length);
+      if (children != null) {
+        for (final child in children) {
+          if (child.type == 'hdlr') {
+            hdlr ??= child.raw;
+          } else if (child.type == 'ilst') {
+            final old = _boxChildren(child.payload, 0, child.payload.length);
+            if (old != null) {
+              for (final item in old) {
+                if (!_managedAtoms.contains(item.type)) kept.add(item.raw);
+              }
+            }
+          } else {
+            others.add(child.raw);
+          }
+        }
+      }
+    }
+
+    final body = BytesBuilder(copy: false);
+    body.add(versionFlags);
+    body.add(hdlr ?? _defaultMetaHdlr());
+    for (final other in others) {
+      body.add(other);
+    }
+    body.add(_ilstBox(<Uint8List>[...kept, ...items]));
+    return _buildBox('meta', body.takeBytes());
+  }
+
+  static List<Uint8List> _tagItems(_Tag tag, Uint8List? cover) {
+    final items = <Uint8List>[];
+    void addText(String atom, String value) {
+      if (value.isEmpty) return;
+      items.add(_buildBox(atom, _dataBox(0x01, utf8.encode(value))));
+    }
+
+    addText('©nam', tag.title);
+    addText('©ART', tag.artist);
+    addText('©alb', tag.album);
+    if (cover != null && cover.isNotEmpty) {
+      final image = _imageInfo(cover);
+      final isPng = image != null && image.mime.contains('png');
+      // data box 的类型位：13 = jpeg，14 = png
+      items.add(_buildBox('covr', _dataBox(isPng ? 0x0E : 0x0D, cover)));
+    }
+    return items;
+  }
+
+  static Uint8List _ilstBox(List<Uint8List> items) {
+    final out = BytesBuilder(copy: false);
+    for (final item in items) {
+      out.add(item);
+    }
+    return _buildBox('ilst', out.takeBytes());
+  }
+
+  static Uint8List _dataBox(int flags, List<int> value) {
+    final out = BytesBuilder(copy: false);
+    out.add(<int>[0x00, 0x00, 0x00, flags]); // version + 类型位
+    out.add(<int>[0x00, 0x00, 0x00, 0x00]); // locale
+    out.add(value);
+    return _buildBox('data', out.takeBytes());
+  }
+
+  static Uint8List _defaultMetaHdlr() {
+    final out = BytesBuilder(copy: false);
+    out.add(Uint8List(4)); // version + flags
+    out.add(Uint8List(4)); // pre_defined
+    out.add(latin1.encode('mdir'));
+    out.add(Uint8List(13)); // 12 字节保留 + 1 字节空名字
+    return _buildBox('hdlr', out.takeBytes());
+  }
+
+  static Uint8List _buildBox(String type, Uint8List payload) {
+    final out = BytesBuilder(copy: false);
+    out.add(_uint32BE(payload.length + 8));
+    out.add(latin1.encode(type));
+    out.add(payload);
+    return out.takeBytes();
+  }
+
+  static List<_Mp4Box>? _boxChildren(Uint8List buf, int start, int end) {
+    final boxes = <_Mp4Box>[];
+    var pos = start;
+    while (pos + 8 <= end) {
+      var size = _readUint32BE(buf, pos);
+      final type = _ascii4(buf, pos + 4);
+      var header = 8;
+      if (size == 1) {
+        if (pos + 16 > end) return null;
+        size = _readUint64BE(buf, pos + 8);
+        header = 16;
+      } else if (size == 0) {
+        size = end - pos;
+      }
+      if (size < header || pos + size > end) return null;
+      boxes.add(_Mp4Box(
+        type: type,
+        raw: Uint8List.sublistView(buf, pos, pos + size),
+        payload: Uint8List.sublistView(buf, pos + header, pos + size),
+      ));
+      pos += size;
+    }
+    return boxes;
+  }
+
+  static void _shiftChunkOffsets(Uint8List buf, int delta) {
+    _walkBoxes(buf, 0, buf.length, delta);
+  }
+
+  // 递归找 stco/co64，把每个块偏移整体平移 moov 增长的长度
+  static void _walkBoxes(Uint8List buf, int start, int end, int delta) {
+    var pos = start;
+    while (pos + 8 <= end) {
+      final size = _readUint32BE(buf, pos);
+      final type = _ascii4(buf, pos + 4);
+      if (size < 8 || pos + size > end) return;
+      if (type == 'stco') {
+        final count = _readUint32BE(buf, pos + 12);
+        for (var i = 0; i < count; i += 1) {
+          final entry = pos + 16 + i * 4;
+          if (entry + 4 > pos + size) break;
+          _writeUint32BE(buf, entry, _readUint32BE(buf, entry) + delta);
+        }
+      } else if (type == 'co64') {
+        final count = _readUint32BE(buf, pos + 12);
+        for (var i = 0; i < count; i += 1) {
+          final entry = pos + 16 + i * 8;
+          if (entry + 8 > pos + size) break;
+          _writeUint64BE(buf, entry, _readUint64BE(buf, entry) + delta);
+        }
+      } else if (type == 'moov' ||
+          type == 'trak' ||
+          type == 'mdia' ||
+          type == 'minf' ||
+          type == 'stbl') {
+        _walkBoxes(buf, pos + 8, pos + size, delta);
+      }
+      pos += size;
     }
   }
 
@@ -376,13 +684,14 @@ class AudioTagWriter {
   static Future<void> _copyRange(
     RandomAccessFile raf,
     int start,
-    IOSink sink,
-  ) async {
-    final length = await raf.length();
+    IOSink sink, {
+    int? end,
+  }) async {
+    final limit = end ?? await raf.length();
     var pos = start;
-    while (pos < length) {
+    while (pos < limit) {
       await raf.setPosition(pos);
-      final chunk = await raf.read(math.min(1 << 16, length - pos));
+      final chunk = await raf.read(math.min(1 << 16, limit - pos));
       if (chunk.isEmpty) break;
       sink.add(chunk);
       pos += chunk.length;
@@ -438,6 +747,27 @@ class AudioTagWriter {
       (bytes[offset + 2] << 8) |
       bytes[offset + 3];
 
+  static int _readUint64BE(Uint8List bytes, int offset) =>
+      (_readUint32BE(bytes, offset) << 32) | _readUint32BE(bytes, offset + 4);
+
+  static void _writeUint32BE(Uint8List bytes, int offset, int value) {
+    bytes[offset] = (value >> 24) & 0xFF;
+    bytes[offset + 1] = (value >> 16) & 0xFF;
+    bytes[offset + 2] = (value >> 8) & 0xFF;
+    bytes[offset + 3] = value & 0xFF;
+  }
+
+  static void _writeUint64BE(Uint8List bytes, int offset, int value) {
+    _writeUint32BE(bytes, offset, (value >> 32) & 0xFFFFFFFF);
+    _writeUint32BE(bytes, offset + 4, value & 0xFFFFFFFF);
+  }
+
+  // box 类型是 4 个 latin1 字符，m4a 里的 ©nam 等也按原字节解出来比较
+  static String _ascii4(Uint8List bytes, int offset) {
+    if (offset < 0 || offset + 4 > bytes.length) return '';
+    return latin1.decode(bytes.sublist(offset, offset + 4));
+  }
+
   static bool _startsWith(Uint8List bytes, List<int> prefix) {
     if (bytes.length < prefix.length) return false;
     for (var i = 0; i < prefix.length; i += 1) {
@@ -462,4 +792,17 @@ class _ImageInfo {
   final int depth;
 
   const _ImageInfo(this.mime, this.width, this.height, this.depth);
+}
+
+// mp4 的 box：raw 是含头部的原始字节，payload 是去掉头部后的内容
+class _Mp4Box {
+  final String type;
+  final Uint8List raw;
+  final Uint8List payload;
+
+  const _Mp4Box({
+    required this.type,
+    required this.raw,
+    required this.payload,
+  });
 }

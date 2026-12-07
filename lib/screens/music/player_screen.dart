@@ -67,6 +67,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  // 封面点击与右上角按钮共用同一个切换逻辑，保证两处行为一致
+  void _toggleLyric() => setState(() => _showLyric = !_showLyric);
+
   void _syncDiscRotation() {
     final isPlaying = _discPlayer?.isPlaying ?? false;
     if (isPlaying) {
@@ -257,7 +260,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             icon: _showLyric ? Icons.album_outlined : Icons.lyrics_outlined,
             size: 22,
             color: _textOnArtwork,
-            onPressed: () => setState(() => _showLyric = !_showLyric),
+            onPressed: _toggleLyric,
           ),
           _buildMoreMenu(palette, sleepTimerMinutes),
           const SizedBox(width: 2),
@@ -490,9 +493,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 长按封面查看当前歌曲详情
+          // 点击封面切到歌词，长按查看当前歌曲详情
           GestureDetector(
             behavior: HitTestBehavior.opaque,
+            onTap: _toggleLyric,
             onLongPress: () => showSongDetailSheet(context, song),
             child: SizedBox(
               width: discSize,
@@ -728,9 +732,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   String _formatDuration(Duration duration) {
-    final minutes = duration.inMinutes.toString().padLeft(2, '0');
-    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$seconds';
+    final total = duration.inSeconds;
+    final hours = total ~/ 3600;
+    final minutes = (total % 3600) ~/ 60;
+    final seconds = total % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = seconds.toString().padLeft(2, '0');
+    if (hours > 0) {
+      return '${hours.toString().padLeft(2, '0')}:$mm:$ss';
+    }
+    return '$mm:$ss';
   }
 
   void _showSleepTimerDialog(BuildContext context) {

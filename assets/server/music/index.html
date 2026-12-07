@@ -103,27 +103,80 @@
     </section>
 
     <section id="view-ready" hidden>
-        <div class="search-row">
-            <div class="search-field">
-                <input id="search-input" type="search" placeholder="搜索歌曲、歌手" autocomplete="off">
-                <ul id="tip-list" class="tip-list" hidden></ul>
+        <div id="mode-tabs" class="mode-tabs">
+            <button id="mode-search" class="mode-tab active" type="button">搜索</button>
+            <button id="mode-playlist" class="mode-tab" type="button">歌单</button>
+        </div>
+
+        <div id="search-panel" class="panel">
+            <div class="search-row">
+                <div class="search-field">
+                    <input id="search-input" type="search" placeholder="搜索歌曲、歌手" autocomplete="off">
+                    <ul id="tip-list" class="tip-list" hidden></ul>
+                </div>
+                <button id="btn-search" class="primary">搜索</button>
             </div>
-            <button id="btn-search" class="primary">搜索</button>
+
+            <div id="source-radios" class="source-radios"></div>
+
+            <div id="notice" class="notice" hidden></div>
+            <div id="result-empty" class="empty">
+                <div class="empty-icon">♪</div>
+                <p id="result-empty-text" class="empty-text">输入关键词，搜索歌曲、歌手</p>
+            </div>
+            <div id="result-list"></div>
+
+            <div id="pager" class="pager" hidden>
+                <button id="btn-prev" class="pager-btn" type="button">上一页</button>
+                <span id="pager-info" class="pager-info"></span>
+                <button id="btn-next" class="pager-btn" type="button">下一页</button>
+            </div>
         </div>
 
-        <div id="source-radios" class="source-radios"></div>
-
-        <div id="notice" class="notice" hidden></div>
-        <div id="result-empty" class="empty">
-            <div class="empty-icon">♪</div>
-            <p id="result-empty-text" class="empty-text">输入关键词，搜索歌曲、歌手</p>
+        <div id="playlist-panel" class="panel" hidden>
+            <div class="pl-search-row">
+                <input id="pl-search-input" type="search" placeholder="搜索歌单" autocomplete="off">
+                <button id="btn-pl-search" class="ghost" type="button">搜索</button>
+            </div>
+            <div id="pl-sorts" class="chip-row"></div>
+            <div id="pl-tags" class="chip-row chip-row-scroll"></div>
+            <div id="pl-empty" class="empty">
+                <div class="empty-icon">♫</div>
+                <p id="pl-empty-text" class="empty-text">正在加载歌单…</p>
+            </div>
+            <div id="pl-list"></div>
+            <div id="pl-pager" class="pager" hidden>
+                <button id="btn-pl-prev" class="pager-btn" type="button">上一页</button>
+                <span id="pl-pager-info" class="pager-info"></span>
+                <button id="btn-pl-next" class="pager-btn" type="button">下一页</button>
+            </div>
         </div>
-        <div id="result-list"></div>
 
-        <div id="pager" class="pager" hidden>
-            <button id="btn-prev" class="pager-btn" type="button">上一页</button>
-            <span id="pager-info" class="pager-info"></span>
-            <button id="btn-next" class="pager-btn" type="button">下一页</button>
+        <div id="detail-panel" class="panel" hidden>
+            <div class="detail-bar">
+                <button id="btn-detail-back" class="back-btn" type="button">‹ 歌单列表</button>
+            </div>
+            <div id="detail-head" class="detail-head" hidden>
+                <div class="detail-cover">
+                    <span id="detail-cover-note" class="detail-cover-note">♫</span>
+                    <img id="detail-cover-img" class="detail-cover-img" alt="" hidden>
+                </div>
+                <div class="detail-info">
+                    <div id="detail-name" class="detail-name"></div>
+                    <div id="detail-sub" class="detail-sub"></div>
+                    <div id="detail-desc" class="detail-desc"></div>
+                </div>
+            </div>
+            <div id="detail-empty" class="empty">
+                <div class="empty-icon">♪</div>
+                <p id="detail-empty-text" class="empty-text">正在加载歌曲…</p>
+            </div>
+            <div id="detail-list"></div>
+            <div id="detail-pager" class="pager" hidden>
+                <button id="btn-detail-prev" class="pager-btn" type="button">上一页</button>
+                <span id="detail-pager-info" class="pager-info"></span>
+                <button id="btn-detail-next" class="pager-btn" type="button">下一页</button>
+            </div>
         </div>
 
         <div id="player-card" class="player-card" hidden>

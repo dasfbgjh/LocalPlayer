@@ -1,149 +1,330 @@
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:sqflite/sqflite.dart';
+
 import '../models/playlist_model.dart';
 import '../models/song_model.dart';
+import 'app_logger.dart';
+import 'storage/app_database.dart';
 
 class PlaylistService {
-  static const String _playlistsKey = 'local_playlists';
-  static const String _favoritesKey = 'favorite_songs';
-
   Future<List<PlaylistModel>> getPlaylists() async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonString = prefs.getString(_playlistsKey);
-    if (jsonString == null) return [];
-
     try {
-      final List<dynamic> jsonList = json.decode(jsonString);
-      return jsonList.map((json) => _playlistFromJson(json)).toList();
-    } catch (e) {
+      final db = await AppDatabase.instance;
+      final playlistRows =
+          await db.query('playlists', orderBy: 'created_at ASC');
+      final songRows = await db.query(
+        'playlist_songs',
+        orderBy: 'playlist_id ASC, position ASC',
+      );
+
+      final songsByPlaylist = <String, List<SongModel>>{};
+      for (final row in songRows) {
+        final playlistId = row['playlist_id'] as String;
+        final song = _songFromData(row['data']);
+        if (song == null) continue;
+        songsByPlaylist.putIfAbsent(playlistId, () => []).add(song);
+      }
+
+      return [
+        for (final row in playlistRows)
+          PlaylistModel(
+            id: row['id'] as String,
+            name: row['name'] as String? ?? '未命名歌单',
+            songs: songsByPlaylist[row['id'] as String] ?? const [],
+            createdAt: DateTime.fromMillisecondsSinceEpoch(
+              row['created_at'] as int,
+            ),
+          ),
+      ];
+    } catch (e, s) {
+      AppLog.error('读取歌单列表失败', tag: '歌单', error: e, stackTrace: s);
       return [];
     }
   }
 
   Future<PlaylistModel?> getPlaylistById(String id) async {
-    final playlists = await getPlaylists();
     try {
-      return playlists.firstWhere((p) => p.id == id);
-    } catch (e) {
+      final db = await AppDatabase.instance;
+      final rows = await db.query(
+        'playlists',
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+
+      final songRows = await db.query(
+        'playlist_songs',
+        where: 'playlist_id = ?',
+        whereArgs: [id],
+        orderBy: 'position ASC',
+      );
+      final songs = <SongModel>[];
+      for (final row in songRows) {
+        final song = _songFromData(row['data']);
+        if (song != null) songs.add(song);
+      }
+
+      final row = rows.first;
+      return PlaylistModel(
+        id: row['id'] as String,
+        name: row['name'] as String? ?? '未命名歌单',
+        songs: songs,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(
+          row['created_at'] as int,
+        ),
+      );
+    } catch (e, s) {
+      AppLog.warn('读取歌单详情失败', tag: '歌单', error: e, stackTrace: s);
       return null;
     }
   }
 
   Future<bool> savePlaylist(PlaylistModel playlist) async {
     try {
-      final playlists = await getPlaylists();
-      final index = playlists.indexWhere((p) => p.id == playlist.id);
-      if (index >= 0) {
-        playlists[index] = playlist;
-      } else {
-        playlists.add(playlist);
-      }
-      return await _saveAllPlaylists(playlists);
-    } catch (e) {
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        await txn.insert(
+          'playlists',
+          {
+            'id': playlist.id,
+            'name': playlist.name,
+            'created_at': playlist.createdAt.millisecondsSinceEpoch,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+
+        await txn.delete(
+          'playlist_songs',
+          where: 'playlist_id = ?',
+          whereArgs: [playlist.id],
+        );
+
+        if (playlist.songs.isEmpty) return;
+        final batch = txn.batch();
+        for (var i = 0; i < playlist.songs.length; i++) {
+          batch.insert(
+            'playlist_songs',
+            _songRow(playlist.id, playlist.songs[i], i),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
       return false;
     }
   }
 
   Future<bool> deletePlaylist(String id) async {
     try {
-      final playlists = await getPlaylists();
-      playlists.removeWhere((p) => p.id == id);
-      return await _saveAllPlaylists(playlists);
-    } catch (e) {
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        await txn.delete(
+          'playlist_songs',
+          where: 'playlist_id = ?',
+          whereArgs: [id],
+        );
+        await txn.delete('playlists', where: 'id = ?', whereArgs: [id]);
+      });
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
       return false;
     }
   }
 
   Future<bool> addSongToPlaylist(String playlistId, SongModel song) async {
-    final playlist = await getPlaylistById(playlistId);
-    if (playlist == null) return false;
+    try {
+      final db = await AppDatabase.instance;
+      if (!await _playlistExists(db, playlistId)) return false;
 
-    if (playlist.songs.any((s) => s.id == song.id)) return true;
+      final existing = await db.query(
+        'playlist_songs',
+        columns: ['song_id'],
+        where: 'playlist_id = ? AND song_id = ?',
+        whereArgs: [playlistId, song.id],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) return true;
 
-    final updatedPlaylist = playlist.copyWith(
-      songs: [...playlist.songs, song],
-    );
-    return savePlaylist(updatedPlaylist);
+      await db.insert(
+        'playlist_songs',
+        _songRow(playlistId, song, await _nextPosition(db, playlistId)),
+      );
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
+    }
   }
 
-  // 批量添加：一次性读出歌单、过滤已存在的歌曲、只保存一次，返回实际新增数量
+  // 批量添加：一次事务内插入，已存在的歌曲直接跳过，返回实际新增数量
   Future<int> addSongsToPlaylist(
       String playlistId, List<SongModel> songs) async {
     if (songs.isEmpty) return 0;
-    final playlist = await getPlaylistById(playlistId);
-    if (playlist == null) return 0;
+    try {
+      final db = await AppDatabase.instance;
+      if (!await _playlistExists(db, playlistId)) return 0;
 
-    final existingIds = playlist.songs.map((song) => song.id).toSet();
-    final incoming = <SongModel>[];
-    for (final song in songs) {
-      if (!existingIds.add(song.id)) continue;
-      incoming.add(song);
+      final existingRows = await db.query(
+        'playlist_songs',
+        columns: ['song_id'],
+        where: 'playlist_id = ?',
+        whereArgs: [playlistId],
+      );
+      final existingIds = <int>{
+        for (final row in existingRows) row['song_id'] as int,
+      };
+
+      var position = await _nextPosition(db, playlistId);
+      var added = 0;
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (final song in songs) {
+          if (!existingIds.add(song.id)) continue;
+          batch.insert(
+            'playlist_songs',
+            _songRow(playlistId, song, position++),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+          added += 1;
+        }
+        if (added > 0) await batch.commit(noResult: true);
+      });
+      return added;
+    } catch (e, s) {
+      AppLog.error('批量添加歌曲到歌单失败', tag: '歌单', error: e, stackTrace: s);
+      return 0;
     }
-    if (incoming.isEmpty) return 0;
-
-    final updatedPlaylist = playlist.copyWith(
-      songs: [...playlist.songs, ...incoming],
-    );
-    final saved = await savePlaylist(updatedPlaylist);
-    return saved ? incoming.length : 0;
   }
 
   Future<bool> removeSongFromPlaylist(String playlistId, int songId) async {
-    final playlist = await getPlaylistById(playlistId);
-    if (playlist == null) return false;
-
-    final updatedPlaylist = playlist.copyWith(
-      songs: playlist.songs.where((s) => s.id != songId).toList(),
-    );
-    return savePlaylist(updatedPlaylist);
+    try {
+      final db = await AppDatabase.instance;
+      await db.delete(
+        'playlist_songs',
+        where: 'playlist_id = ? AND song_id = ?',
+        whereArgs: [playlistId, songId],
+      );
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
+    }
   }
 
-  // 批量移除：只读出并保存一次歌单
+  // 批量移除：一条 DELETE 语句处理全部目标歌曲
   Future<bool> removeSongsFromPlaylist(
       String playlistId, Set<int> songIds) async {
     if (songIds.isEmpty) return false;
-    final playlist = await getPlaylistById(playlistId);
-    if (playlist == null) return false;
-
-    final updatedPlaylist = playlist.copyWith(
-      songs: playlist.songs.where((s) => !songIds.contains(s.id)).toList(),
-    );
-    return savePlaylist(updatedPlaylist);
+    try {
+      final db = await AppDatabase.instance;
+      final placeholders = List.filled(songIds.length, '?').join(', ');
+      await db.delete(
+        'playlist_songs',
+        where: 'playlist_id = ? AND song_id IN ($placeholders)',
+        whereArgs: [playlistId, ...songIds],
+      );
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
+    }
   }
 
   Future<List<int>> getFavoriteIds() async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonString = prefs.getString(_favoritesKey);
-    if (jsonString == null) return [];
-
     try {
-      final List<dynamic> jsonList = json.decode(jsonString);
-      return jsonList.cast<int>();
-    } catch (e) {
+      final db = await AppDatabase.instance;
+      final rows = await db.query(
+        'favorites',
+        columns: ['song_id'],
+        orderBy: 'added_at ASC',
+      );
+      return [for (final row in rows) row['song_id'] as int];
+    } catch (e, s) {
+      AppLog.error('读取歌单列表失败', tag: '歌单', error: e, stackTrace: s);
       return [];
     }
   }
 
   Future<bool> isFavorite(int songId) async {
-    final ids = await getFavoriteIds();
-    return ids.contains(songId);
+    try {
+      final db = await AppDatabase.instance;
+      final rows = await db.query(
+        'favorites',
+        columns: ['song_id'],
+        where: 'song_id = ?',
+        whereArgs: [songId],
+        limit: 1,
+      );
+      return rows.isNotEmpty;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
+    }
   }
 
   Future<bool> toggleFavorite(SongModel song) async {
-    final ids = await getFavoriteIds();
-
-    if (ids.contains(song.id)) {
-      ids.remove(song.id);
-    } else {
-      ids.add(song.id);
+    try {
+      final db = await AppDatabase.instance;
+      await db.transaction((txn) async {
+        final rows = await txn.query(
+          'favorites',
+          columns: ['song_id'],
+          where: 'song_id = ?',
+          whereArgs: [song.id],
+          limit: 1,
+        );
+        if (rows.isNotEmpty) {
+          await txn.delete(
+            'favorites',
+            where: 'song_id = ?',
+            whereArgs: [song.id],
+          );
+        } else {
+          await txn.insert(
+            'favorites',
+            {
+              'song_id': song.id,
+              'added_at': DateTime.now().millisecondsSinceEpoch,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      });
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
     }
-
-    return saveFavoriteIds(ids);
   }
 
   Future<bool> saveFavoriteIds(List<int> ids) async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.setString(_favoritesKey, json.encode(ids));
+    try {
+      final db = await AppDatabase.instance;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await db.transaction((txn) async {
+        await txn.delete('favorites');
+        if (ids.isEmpty) return;
+        final batch = txn.batch();
+        for (var i = 0; i < ids.length; i++) {
+          batch.insert(
+            'favorites',
+            {'song_id': ids[i], 'added_at': now + i},
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+      return true;
+    } catch (e, s) {
+      AppLog.error('歌单数据库操作失败', tag: '歌单', error: e, stackTrace: s);
+      return false;
+    }
   }
 
   Future<List<SongModel>> getFavoriteSongs(List<SongModel> allSongs) async {
@@ -162,41 +343,46 @@ class PlaylistService {
     return playlist;
   }
 
-  Future<bool> _saveAllPlaylists(List<PlaylistModel> playlists) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final jsonList = playlists.map((p) => _playlistToJson(p)).toList();
-      return prefs.setString(_playlistsKey, json.encode(jsonList));
-    } catch (e) {
-      return false;
-    }
-  }
-
-  Map<String, dynamic> _playlistToJson(PlaylistModel playlist) {
+  Map<String, Object> _songRow(
+      String playlistId, SongModel song, int position) {
     return {
-      'id': playlist.id,
-      'name': playlist.name,
-      'songs': playlist.songs.map((s) => s.toJson()).toList(),
-      'createdAt': playlist.createdAt.toIso8601String(),
+      'playlist_id': playlistId,
+      'song_id': song.id,
+      'position': position,
+      'data': jsonEncode(song.toJson()),
     };
   }
 
-  PlaylistModel _playlistFromJson(Map<String, dynamic> json) {
-    final rawSongs = json['songs'];
-    final songs = <SongModel>[];
-    if (rawSongs is List) {
-      for (final item in rawSongs) {
-        if (item is Map) {
-          songs.add(SongModel.fromJson(Map<String, dynamic>.from(item)));
-        }
+  SongModel? _songFromData(Object? data) {
+    if (data is! String || data.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        return SongModel.fromJson(Map<String, dynamic>.from(decoded));
       }
-    }
+    } catch (_) {}
+    return null;
+  }
 
-    return PlaylistModel(
-      id: json['id'] as String,
-      name: json['name'] as String? ?? '未命名歌单',
-      songs: songs,
-      createdAt: DateTime.parse(json['createdAt'] as String),
+  Future<bool> _playlistExists(DatabaseExecutor db, String id) async {
+    final rows = await db.query(
+      'playlists',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
     );
+    return rows.isNotEmpty;
+  }
+
+  Future<int> _nextPosition(DatabaseExecutor db, String playlistId) async {
+    final rows = await db.rawQuery(
+      'SELECT MAX(position) AS max_position FROM playlist_songs '
+      'WHERE playlist_id = ?',
+      [playlistId],
+    );
+    final maxPosition =
+        rows.isEmpty ? null : rows.first['max_position'] as int?;
+    return (maxPosition ?? -1) + 1;
   }
 }

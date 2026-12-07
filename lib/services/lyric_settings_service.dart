@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_logger.dart';
 import 'theme_service.dart';
 
 class LyricColorOption {
@@ -50,6 +51,7 @@ class LyricSettingsService {
       _fontSizeKey,
       size.clamp(minFontSize, maxFontSize).toDouble(),
     );
+    AppLog.debug('歌词字号设置为：$size', tag: '歌词');
   }
 
   Future<int> getCurrentColorIndex() async {
@@ -70,11 +72,13 @@ class LyricSettingsService {
   Future<void> setCurrentColorIndex(int index) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_currentColorIndexKey, index);
+    AppLog.debug('歌词当前行颜色索引：$index', tag: '歌词');
   }
 
   Future<void> setOtherColorIndex(int index) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_otherColorIndexKey, index);
+    AppLog.debug('歌词其它行颜色索引：$index', tag: '歌词');
   }
 
   int _validIndex(int index, int fallback) {

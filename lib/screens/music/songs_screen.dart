@@ -1,16 +1,14 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/song_model.dart';
 import '../../providers/music_library_provider.dart';
-import '../../providers/player_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../widgets/lp_search_page.dart';
 import '../../widgets/lp_song_list.dart';
 import '../../widgets/lp_song_sort.dart';
 import '../../widgets/lp_style.dart';
-import '../../widgets/lp_toast.dart';
-import '../../widgets/song_detail_sheet.dart';
+import '../../widgets/song_actions.dart';
 import 'scan_paths_screen.dart';
 
 class SongsScreen extends StatefulWidget {
@@ -107,7 +105,11 @@ class _SongsScreenState extends State<SongsScreen> {
       query: query,
       favoriteIds: playlistProvider.favoriteIds,
       onFavoriteTap: (song) => playlistProvider.toggleFavorite(song),
-      onMoreTap: (song) => _showSongRowOptions(context, song),
+      onMoreTap: (song) => showSongOptionsSheet(
+        context,
+        song,
+        extras: [SongOption.blacklist()],
+      ),
       enableSelection: true,
     );
   }
@@ -199,135 +201,4 @@ class _SongsScreenState extends State<SongsScreen> {
       ),
     );
   }
-}
-
-void _showSongRowOptions(BuildContext context, SongModel song) {
-  showModalBottomSheet(
-    context: context,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-    ),
-    builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            title: Text(
-              song.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              song.artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.playlist_add),
-            title: const Text('添加到歌单'),
-            onTap: () {
-              Navigator.pop(ctx);
-              _showAddToPlaylistSheet(context, song);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.playlist_play_rounded),
-            title: const Text('加入播放队列'),
-            onTap: () {
-              context.read<PlayerProvider>().addToQueue(song);
-              Navigator.pop(ctx);
-              LpToast.show(context, '已添加到播放队列');
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: const Text('详情'),
-            onTap: () {
-              Navigator.pop(ctx);
-              showSongDetailSheet(context, song);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.block),
-            title: const Text('移入黑名单'),
-            onTap: () {
-              context.read<MusicLibraryProvider>().addToBlacklist(song);
-              Navigator.pop(ctx);
-              LpToast.show(context, '已移入黑名单');
-            },
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    ),
-  );
-}
-
-void _showAddToPlaylistSheet(BuildContext context, SongModel song) {
-  final playlistProvider = context.read<PlaylistProvider>();
-  final palette = LpPalette.of(context);
-  showDialog(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('添加到歌单'),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: playlistProvider.playlists.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('暂无歌单'),
-              )
-            : ListView.builder(
-                shrinkWrap: true,
-                itemCount: playlistProvider.playlists.length,
-                itemBuilder: (context, index) {
-                  final playlist = playlistProvider.playlists[index];
-                  final alreadyAdded =
-                      playlist.songs.any((item) => item.id == song.id);
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ListTile(
-                        leading: Icon(
-                          alreadyAdded
-                              ? Icons.check_circle_outline
-                              : Icons.queue_music,
-                          color: alreadyAdded ? palette.textSecondary : null,
-                        ),
-                        title: Text(
-                          playlist.name,
-                          style: alreadyAdded
-                              ? TextStyle(color: palette.textSecondary)
-                              : null,
-                        ),
-                        subtitle: Text('${playlist.songs.length} 首'),
-                        trailing: alreadyAdded
-                            ? Text(
-                                '已添加',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: palette.textSecondary,
-                                ),
-                              )
-                            : null,
-                        onTap: alreadyAdded
-                            ? null
-                            : () {
-                                playlistProvider.addSongToPlaylist(
-                                    playlist.id, song);
-                                Navigator.pop(ctx);
-                                LpToast.show(context, '已添加到 ${playlist.name}');
-                              },
-                      ),
-                      if (index != playlistProvider.playlists.length - 1)
-                        const Divider(height: 1),
-                    ],
-                  );
-                },
-              ),
-      ),
-    ),
-  );
 }

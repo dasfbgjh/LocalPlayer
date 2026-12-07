@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/app_logger.dart';
 import '../services/lyric_settings_service.dart';
 
 class LyricSettingsProvider with ChangeNotifier {
@@ -23,6 +24,10 @@ class LyricSettingsProvider with ChangeNotifier {
     _fontSize = await _service.getFontSize();
     _currentColorIndex = await _service.getCurrentColorIndex();
     _otherColorIndex = await _service.getOtherColorIndex();
+    AppLog.debug(
+      '加载歌词设置：字号 $_fontSize，颜色索引 $_currentColorIndex/$_otherColorIndex',
+      tag: '歌词',
+    );
     notifyListeners();
   }
 

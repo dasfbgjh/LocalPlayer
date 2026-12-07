@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/app_logger.dart';
 import '../../services/lx_source_service.dart';
 import '../../widgets/lp_style.dart';
 import '../../widgets/lp_toast.dart';
@@ -44,14 +45,19 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
     );
     if (source == null || !mounted) return;
 
+    final previousSelected = _store.selectedId;
+    // 首个音源自动选中，后续添加不改变当前选择
+    final selectedId = previousSelected ?? source.id;
     setState(() {
       _store = LxSourceStore(
         sources: [..._store.sources, source],
-        // 首个音源自动选中，后续添加不改变当前选择
-        selectedId: _store.selectedId ?? source.id,
+        selectedId: selectedId,
       );
     });
-    await LxSourceService.save(_store);
+    await LxSourceService.upsertSources([source]);
+    if (selectedId != previousSelected) {
+      await LxSourceService.saveSelectedId(selectedId);
+    }
   }
 
   Future<void> _deleteSource(LxSource source) async {
@@ -74,16 +80,134 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
     );
     if (confirmed != true || !mounted) return;
 
+    final wasSelected = _store.selectedId == source.id;
     setState(() {
       final sources = _store.sources
           .where((item) => item.id != source.id)
           .toList(growable: false);
       _store = LxSourceStore(
         sources: sources,
-        selectedId: _store.selectedId == source.id ? null : _store.selectedId,
+        selectedId: wasSelected ? null : _store.selectedId,
       );
     });
-    await LxSourceService.save(_store);
+    await LxSourceService.removeSource(source.id);
+    if (wasSelected) await LxSourceService.saveSelectedId(null);
+  }
+
+  // 先按 JSON 过滤打开选择器；部分设备的文件管理器无法识别 json 的 MIME，
+  // 插件会抛出 Unsupported filter，此时退回不限类型的选择器
+  Future<FilePickerResult?> _pickImportFile() async {
+    try {
+      return await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        withData: true,
+      );
+    } catch (error, stack) {
+      AppLog.warn('选择 json 文件失败，改用任意类型重试',
+          tag: '音源', error: error, stackTrace: stack);
+    }
+
+    try {
+      return await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+      );
+    } catch (error, stack) {
+      AppLog.error('打开文件选择器失败', tag: '音源', error: error, stackTrace: stack);
+      if (mounted) LpToast.show(context, '打开文件选择器失败');
+      return null;
+    }
+  }
+
+  // 从文件导入整个音源列表：与现有音源按 id 合并，同 id 视为更新
+  Future<void> _importSourcesFromFile() async {
+    final result = await _pickImportFile();
+    if (result == null || !mounted) return;
+
+    final files = result.files;
+    if (files.isEmpty) return;
+    final file = files.first;
+
+    String? content;
+    try {
+      if (file.bytes != null) {
+        content = utf8.decode(file.bytes!, allowMalformed: true);
+      } else if (file.path != null) {
+        content = await File(file.path!).readAsString();
+      }
+    } catch (_) {
+      content = null;
+    }
+
+    if (!mounted) return;
+    if (content == null || content.trim().isEmpty) {
+      LpToast.show(context, '文件读取失败或内容为空');
+      return;
+    }
+
+    List<LxSource> imported;
+    try {
+      imported = LxSourceService.decodeImport(content);
+    } on FormatException catch (error) {
+      LpToast.show(context, '导入失败：${error.message}');
+      return;
+    } catch (_) {
+      LpToast.show(context, '导入失败：文件解析错误');
+      return;
+    }
+
+    final sources = [..._store.sources];
+    int added = 0;
+    int updated = 0;
+    for (final source in imported) {
+      final index = sources.indexWhere((item) => item.id == source.id);
+      if (index >= 0) {
+        sources[index] = source;
+        updated++;
+      } else {
+        sources.add(source);
+        added++;
+      }
+    }
+
+    // 原有选中项仍然存在时保持不变，否则回落到首个音源
+    final previousSelected = _store.selectedId;
+    final keepSelected = previousSelected != null &&
+        sources.any((source) => source.id == previousSelected);
+    final selectedId = keepSelected ? previousSelected : sources.first.id;
+
+    setState(() {
+      _store = LxSourceStore(sources: sources, selectedId: selectedId);
+    });
+    await LxSourceService.upsertSources(imported);
+    if (selectedId != previousSelected) {
+      await LxSourceService.saveSelectedId(selectedId);
+    }
+    if (!mounted) return;
+
+    final detail = [
+      if (added > 0) '新增 $added',
+      if (updated > 0) '更新 $updated',
+    ].join('，');
+    LpToast.show(context, '已导入 ${imported.length} 个音源（$detail）');
+  }
+
+  // 导出整个音源列表为 JSON 文件，便于备份或迁移到其他设备
+  Future<void> _exportSources() async {
+    if (_store.sources.isEmpty) {
+      LpToast.show(context, '还没有可导出的音源');
+      return;
+    }
+
+    try {
+      final path = await LxSourceService.exportToFile(_store);
+      if (!mounted) return;
+      LpToast.show(context, '已导出 ${_store.sources.length} 个音源\n$path');
+    } catch (_) {
+      if (!mounted) return;
+      LpToast.show(context, '导出失败，请检查存储权限');
+    }
   }
 
   Future<void> _selectSource(LxSource source) async {
@@ -94,7 +218,7 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
         selectedId: source.id,
       );
     });
-    await LxSourceService.save(_store);
+    await LxSourceService.saveSelectedId(source.id);
   }
 
   // 网络音源重新拉取脚本，内容有变化时替换并落盘
@@ -111,16 +235,17 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
         return;
       }
 
+      final updated = source.copyWith(code: code);
       setState(() {
         _store = LxSourceStore(
           sources: [
             for (final item in _store.sources)
-              if (item.id == source.id) item.copyWith(code: code) else item,
+              if (item.id == source.id) updated else item,
           ],
           selectedId: _store.selectedId,
         );
       });
-      await LxSourceService.save(_store);
+      await LxSourceService.upsertSources([updated]);
       if (!mounted) return;
       LpToast.show(context, '已更新音源 ${source.name}');
     } catch (error) {
@@ -152,6 +277,14 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
               onBack: () => Navigator.of(context).pop(),
               actions: [
                 LpIconButton(
+                  icon: Icons.file_open_outlined,
+                  onPressed: _importSourcesFromFile,
+                ),
+                LpIconButton(
+                  icon: Icons.save_alt,
+                  onPressed: _exportSources,
+                ),
+                LpIconButton(
                   icon: Icons.add,
                   onPressed: _addSource,
                 ),
@@ -180,7 +313,7 @@ class _LxSourcesScreenState extends State<LxSourcesScreen> {
       return const LpEmptyState(
         icon: Icons.extension_outlined,
         message: '还没有音源',
-        hint: '点击右上角 + 添加自定义源脚本',
+        hint: '点击右上角 + 添加，或导入音源列表文件',
       );
     }
 

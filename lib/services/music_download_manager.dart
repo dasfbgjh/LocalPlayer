@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/download_task.dart';
+import 'app_logger.dart';
 import 'music_download_service.dart';
 
 // 全局下载任务表：页面提交任务后由宿主侧统一排队、下载、记录结果
@@ -51,6 +52,8 @@ class MusicDownloadManager extends ChangeNotifier {
     );
     _tasks.add(task);
     _queue.add(task);
+    AppLog.info('加入下载队列：${task.name}（来源 ${task.source}，队列 ${_queue.length}）',
+        tag: '下载');
     notifyListeners();
     _pump();
     return task;
@@ -78,6 +81,7 @@ class MusicDownloadManager extends ChangeNotifier {
       createdAt: DateTime.now(),
     );
     _tasks.add(task);
+    AppLog.warn('下载任务创建失败：${task.name}，原因：$error', tag: '下载');
     notifyListeners();
     return task;
   }
@@ -85,7 +89,10 @@ class MusicDownloadManager extends ChangeNotifier {
   void clearFinished() {
     final before = _tasks.length;
     _tasks.removeWhere((task) => task.isFinished);
-    if (_tasks.length != before) notifyListeners();
+    if (_tasks.length != before) {
+      AppLog.debug('清理已结束的下载任务：${before - _tasks.length} 条', tag: '下载');
+      notifyListeners();
+    }
   }
 
   String _nextId() {
@@ -103,6 +110,7 @@ class MusicDownloadManager extends ChangeNotifier {
 
   Future<void> _run(DownloadTask task) async {
     _update(task.id, status: DownloadStatus.downloading);
+    AppLog.info('开始下载：${task.name}', tag: '下载');
 
     try {
       final result = await MusicDownloadService.download(
@@ -119,6 +127,7 @@ class MusicDownloadManager extends ChangeNotifier {
 
       if (result.error != null) {
         _update(task.id, status: DownloadStatus.failed, error: result.error);
+        AppLog.warn('下载失败：${task.name}，原因：${result.error}', tag: '下载');
       } else {
         _update(
           task.id,
@@ -126,10 +135,12 @@ class MusicDownloadManager extends ChangeNotifier {
           path: result.path,
           lyricPath: result.lyricPath,
         );
+        AppLog.info('下载完成：${task.name} -> ${result.path}', tag: '下载');
       }
-    } catch (e) {
+    } catch (e, s) {
       // 兜底：异常也要落成失败态，避免任务永远停在下载中
       _update(task.id, status: DownloadStatus.failed, error: e.toString());
+      AppLog.error('下载异常：${task.name}', tag: '下载', error: e, stackTrace: s);
     } finally {
       _active -= 1;
       _pump();

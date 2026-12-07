@@ -13,22 +13,23 @@ import 'providers/video_player_provider.dart';
 import 'providers/equalizer_provider.dart';
 import 'providers/lyric_settings_provider.dart';
 import 'screens/home_screen.dart';
+import 'services/app_logger.dart';
 import 'services/audio_handler.dart';
 import 'services/audio_player_service.dart';
 import 'services/playback_coordinator.dart';
 import 'services/player_system_service.dart';
-
-// 当前设备是否成功启用系统媒体控制（通知栏/锁屏按钮）
-bool audioBackgroundEnabled = false;
+import 'widgets/floating_log_window.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLog.info('应用启动（${defaultTargetPlatform.name}），开始初始化播放服务', tag: '启动');
 
   // 部分 ROM 会拒绝绑定 audio_service 的 MediaBrowserService，
   // 此时初始化系统媒体控制会让播放卡死，需要提前探测并跳过
   final canBind = !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android &&
       await PlayerSystemService.canBindAudioService();
+  AppLog.debug('系统媒体控制可绑定：$canBind', tag: '启动');
 
   if (canBind) {
     try {
@@ -43,14 +44,14 @@ Future<void> main() async {
           artDownscaleHeight: 512,
         ),
       );
-      audioBackgroundEnabled = true;
-    } catch (_) {
-      // 初始化失败时回退到纯本地播放，避免启动崩溃
-      audioBackgroundEnabled = false;
+      AppLog.info('系统媒体控制已启用', tag: '启动');
+    } catch (e, s) {
+      AppLog.warn('系统媒体控制绑定失败，回退到纯本地播放', tag: '启动', error: e, stackTrace: s);
     }
   }
 
   runApp(const LpApp());
+  AppLog.info('初始化完成，进入主界面', tag: '启动');
 }
 
 class LpApp extends StatelessWidget {
@@ -112,6 +113,16 @@ class LpApp extends StatelessWidget {
             theme: themeProvider.lightTheme,
             darkTheme: themeProvider.darkTheme,
             themeMode: themeProvider.materialThemeMode,
+            // 悬浮日志窗通过 builder 注入，无需改动各页面即可全局覆盖
+            builder: (context, child) {
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  child ?? const SizedBox.shrink(),
+                  const FloatingLogWindow(),
+                ],
+              );
+            },
             home: const HomeScreen(),
           );
         },

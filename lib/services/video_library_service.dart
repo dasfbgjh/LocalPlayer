@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,7 +5,9 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/video_model.dart';
+import 'app_logger.dart';
 import 'media_metadata_service.dart';
+import 'storage/json_file_store.dart';
 
 // 视频封面抽帧加载器，带内存缓存与并发去重
 class VideoThumbnailService {
@@ -60,7 +61,7 @@ class VideoThumbnailService {
 class VideoLibraryService {
   static const String _customPathsKey = 'video_custom_scan_paths';
   static const String _excludePathsKey = 'video_exclude_paths';
-  static const String _cacheKey = 'video_library_cache';
+  static const String _cacheFileName = 'video_library';
 
   static const List<String> _videoExtensions = [
     '.mp4',
@@ -141,35 +142,26 @@ class VideoLibraryService {
   }
 
   Future<List<VideoModel>> loadCachedVideos() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_cacheKey);
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
-      final videos = <VideoModel>[];
-      for (final item in decoded) {
-        if (item is Map<String, dynamic>) {
-          videos.add(VideoModel.fromJson(item));
-        }
-      }
-      return videos;
-    } catch (_) {
-      return [];
+    final items = await JsonFileStore.readList(_cacheFileName);
+    final videos = <VideoModel>[];
+    for (final item in items) {
+      try {
+        videos.add(VideoModel.fromJson(item));
+      } catch (_) {}
     }
+    AppLog.debug('从缓存加载视频：${videos.length} 个', tag: '视频');
+    return videos;
   }
 
-  Future<void> saveVideos(List<VideoModel> videos) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _cacheKey,
-      jsonEncode(videos.map((video) => video.toJson()).toList()),
+  Future<void> saveVideos(List<VideoModel> videos) {
+    AppLog.debug('保存视频缓存：${videos.length} 个', tag: '视频');
+    return JsonFileStore.writeList(
+      _cacheFileName,
+      [for (final video in videos) video.toJson()],
     );
   }
 
-  Future<void> clearCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_cacheKey);
-  }
+  Future<void> clearCache() => JsonFileStore.delete(_cacheFileName);
 
   Future<List<VideoModel>> getAllVideos() async {
     final excludePaths = await getExcludePaths();
@@ -184,6 +176,7 @@ class VideoLibraryService {
     for (final video in videos) {
       if (seen.add(video.path)) merged.add(video);
     }
+    AppLog.debug('视频库扫描完成：共 ${merged.length} 个', tag: '视频');
     return merged;
   }
 
@@ -226,7 +219,10 @@ class VideoLibraryService {
           if (video != null) videos.add(video);
         }
       }
-    } catch (_) {}
+      AppLog.debug('扫描视频目录 $path：${videos.length} 个', tag: '视频');
+    } catch (e, s) {
+      AppLog.warn('扫描视频目录失败：$path', tag: '视频', error: e, stackTrace: s);
+    }
 
     return videos;
   }

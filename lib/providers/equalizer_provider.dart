@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../services/app_logger.dart';
 import '../services/audio_player_service.dart';
 import '../services/equalizer_service.dart';
 
@@ -64,6 +65,10 @@ class EqualizerProvider with ChangeNotifier {
   List<double> get currentBands => _customBands;
 
   Future<void> _applyToAudio() async {
+    AppLog.debug(
+      '应用均衡器到播放器：${_isEnabled ? '启用' : '关闭'}，增益 ${_customBands.join(', ')}',
+      tag: '均衡器',
+    );
     await _audioService.updateEqualizer(
       enabled: _isEnabled,
       gains: _customBands,

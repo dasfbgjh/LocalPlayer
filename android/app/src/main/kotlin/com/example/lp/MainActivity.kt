@@ -51,6 +51,11 @@ class MainActivity : AudioServiceActivity() {
         private const val GATE_FLOOR_DB = 10.0
         private const val GATE_FULL_DB = 26.0
 
+        // 刚挂上 Visualizer 的前几帧只用来建立各频段的长期均值，期间不发送数据，
+        // 让界面继续显示占位动画；否则这几帧的取值会是一排 0，
+        // 表现为"频谱先回落到 0 再跳起来"
+        private const val WARMUP_FRAMES = 8
+
         // 预热音效链用的静音音轨参数
         private const val PRIME_SAMPLE_RATE = 44100
         private const val PRIME_DURATION_MS = 150L
@@ -62,6 +67,7 @@ class MainActivity : AudioServiceActivity() {
     private var bandAverage: DoubleArray? = null
     private var bandCount = DEFAULT_BAND_COUNT
     private var activeSessionId = 0
+    private var warmupFrames = 0
 
     private var equalizer: Equalizer? = null
     private var equalizerSessionId = 0
@@ -696,19 +702,30 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private fun startVisualizer(sessionId: Int, bands: Int): Boolean {
-        stopVisualizer()
         if (sessionId <= 0) return false
 
-        return try {
-            bandCount = max(1, bands)
-            smoothed = FloatArray(bandCount)
-            bandAverage = DoubleArray(bandCount)
+        val requestedBands = max(1, bands)
+        // 同一会话且频段数没变时直接复用，避免暂停/恢复、重复下发时反复创建音效；
+        // Activity 重建后这些字段会被重置，所以这里会重新创建
+        if (visualizer != null && activeSessionId == sessionId && bandCount == requestedBands) {
+            return true
+        }
 
+        stopVisualizer()
+        bandCount = requestedBands
+        smoothed = FloatArray(bandCount)
+        // 用 -1 表示"均值尚未建立"，避免和真实的 0 dB 混淆
+        bandAverage = DoubleArray(bandCount) { -1.0 }
+        warmupFrames = WARMUP_FRAMES
+
+        return try {
             val vis = Visualizer(sessionId)
-            val captureSize = Visualizer.getCaptureSizeRange()[1]
-            vis.captureSize = captureSize
-            vis.setDataCaptureListener(
-                object : Visualizer.OnDataCaptureListener {
+            try {
+                val captureSize = Visualizer.getCaptureSizeRange()[1]
+                if (vis.setCaptureSize(captureSize) != Visualizer.SUCCESS) {
+                    throw IllegalStateException("setCaptureSize failed")
+                }
+                val listener = object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(
                         visualizer: Visualizer?,
                         waveform: ByteArray?,
@@ -724,12 +741,28 @@ class MainActivity : AudioServiceActivity() {
                         if (fft == null) return
                         emitBands(fft, samplingRate)
                     }
-                },
-                Visualizer.getMaxCaptureRate(),
-                false,
-                true
-            )
-            vis.enabled = true
+                }
+                if (vis.setDataCaptureListener(
+                        listener,
+                        Visualizer.getMaxCaptureRate(),
+                        false,
+                        true
+                    ) != Visualizer.SUCCESS
+                ) {
+                    throw IllegalStateException("setDataCaptureListener failed")
+                }
+                // 部分 ROM 在会话还没有音频轨道时会拒绝启用，需要让 Dart 侧知道失败并重试
+                if (vis.setEnabled(true) != Visualizer.SUCCESS) {
+                    throw IllegalStateException("setEnabled failed")
+                }
+            } catch (e: Exception) {
+                try {
+                    vis.release()
+                } catch (_: Exception) {
+                    // 释放失败时忽略
+                }
+                throw e
+            }
 
             visualizer = vis
             activeSessionId = sessionId
@@ -737,6 +770,8 @@ class MainActivity : AudioServiceActivity() {
         } catch (e: Exception) {
             visualizer = null
             activeSessionId = 0
+            smoothed = null
+            bandAverage = null
             false
         }
     }
@@ -744,7 +779,7 @@ class MainActivity : AudioServiceActivity() {
     private fun stopVisualizer() {
         try {
             visualizer?.let {
-                it.enabled = false
+                it.setEnabled(false)
                 it.release()
             }
         } catch (e: Exception) {
@@ -754,6 +789,7 @@ class MainActivity : AudioServiceActivity() {
         activeSessionId = 0
         smoothed = null
         bandAverage = null
+        warmupFrames = 0
     }
 
     private fun emitBands(fft: ByteArray, samplingRate: Int) {
@@ -772,7 +808,11 @@ class MainActivity : AudioServiceActivity() {
         }
 
         val nyquist = rateHz / 2.0
-        val ratio = MAX_FREQ / MIN_FREQ
+        // 低采样率链路（8k/16k、部分蓝牙）的奈奎斯特频率可能低于 MAX_FREQ，
+        // 此时右侧频段会全部挤到同一个最高频点，显示成一排等高柱
+        val maxFreq = min(MAX_FREQ, nyquist * 0.9)
+        if (maxFreq <= MIN_FREQ * 1.5) return
+        val ratio = maxFreq / MIN_FREQ
 
         // FFT 数组布局：索引 0 为直流分量，索引 1 为奈奎斯特分量，
         // 其后按 (实部, 虚部) 成对排列，第 i 个频点位于 2*i 与 2*i+1
@@ -783,42 +823,61 @@ class MainActivity : AudioServiceActivity() {
             magnitudes[i] = sqrt((real * real + imag * imag).toDouble())
         }
 
+        // 启动前几帧只建立均值，输出静默数据，避免首帧整排柱子跳到半高
+        val warming = warmupFrames > 0
+        if (warming) warmupFrames--
+
         for (b in 0 until bandCount) {
             val lowFreq = MIN_FREQ * ratio.pow(b.toDouble() / bandCount)
             val highFreq = MIN_FREQ * ratio.pow((b + 1).toDouble() / bandCount)
-
-            // 低频段一个频点会被多个频段共享，用带权重的重叠积分代替整数取点，
-            // 否则相邻低频段的取值完全相同，左侧会连成一条水平直线
             val lowBin = lowFreq / nyquist * binCount
             val highBin = highFreq / nyquist * binCount
-            val startBin = lowBin.toInt().coerceIn(1, binCount - 2)
-            val endBin = highBin.toInt().coerceIn(startBin, binCount - 2)
 
-            var weighted = 0.0
-            var weight = 0.0
-            for (i in startBin..endBin) {
-                val overlap = min(highBin, i + 1.0) - max(lowBin, i.toDouble())
-                val w = if (overlap > 0.0) overlap else if (i == startBin) 1.0 else 0.0
-                weighted += magnitudes[i] * w
-                weight += w
+            val magnitude = if (highBin - lowBin >= 1.0) {
+                // 宽频段：按重叠权重求平均，避免只取单个频点时噪声跳动过大
+                val startBin = lowBin.toInt().coerceIn(1, binCount - 2)
+                val endBin = highBin.toInt().coerceIn(startBin, binCount - 2)
+                var weighted = 0.0
+                var weight = 0.0
+                for (i in startBin..endBin) {
+                    val overlap = min(highBin, i + 1.0) - max(lowBin, i.toDouble())
+                    val w = if (overlap > 0.0) overlap else if (i == startBin) 1.0 else 0.0
+                    weighted += magnitudes[i] * w
+                    weight += w
+                }
+                if (weight > 0.0) weighted / weight else 0.0
+            } else {
+                // 窄频段（低频段宽度不足一个频点）：在频段的几何中心做亚频点线性插值。
+                // 只按区间取整会让相邻低频段落在同一个频点上，左侧显示成完全等高的阶梯
+                val centerBin = sqrt(lowFreq * highFreq) / nyquist * binCount
+                val index = centerBin.toInt().coerceIn(1, binCount - 2)
+                val fraction = (centerBin - index).coerceIn(0.0, 1.0)
+                magnitudes[index] * (1.0 - fraction) + magnitudes[index + 1] * fraction
             }
-            val magnitude = if (weight > 0.0) weighted / weight else 0.0
+
             val db = 20.0 * log10(magnitude + 1.0)
+
+            // 噪声门：低于该能量视为静音，避免把底噪放大成满格
+            val gate = ((db - GATE_FLOOR_DB) / (GATE_FULL_DB - GATE_FLOOR_DB))
+                .coerceIn(0.0, 1.0)
+
+            // 静音时 db 接近 0，此时不能更新长期均值：
+            // 否则静音几秒后均值被拉到 0，重新出声时所有柱子会先顶到满格再回落
+            if (gate > 0.0) {
+                averages[b] = when {
+                    averages[b] < 0.0 -> db
+                    warming -> averages[b] * 0.5 + db * 0.5
+                    else -> averages[b] * (1.0 - AVG_ALPHA) + db * AVG_ALPHA
+                }
+            }
 
             // 以长期平均值为中点：低于平均就变矮、高于平均就变高，
             // 这样每根柱子都在中间位置上下摆动，而不是各自顶到满格
-            val average = if (averages[b] <= 0.0) {
-                db
+            val normalized = if (averages[b] < 0.0) {
+                0.0
             } else {
-                averages[b] * (1.0 - AVG_ALPHA) + db * AVG_ALPHA
+                (0.5 + (db - averages[b]) / RANGE_DB).coerceIn(0.0, 1.0)
             }
-            averages[b] = average
-
-            val normalized = (0.5 + (db - average) / RANGE_DB).coerceIn(0.0, 1.0)
-
-            // 噪声门：静音时 db 接近 0，避免把底噪放大成满格
-            val gate = ((db - GATE_FLOOR_DB) / (GATE_FULL_DB - GATE_FLOOR_DB))
-                .coerceIn(0.0, 1.0)
             val target = (normalized * gate).toFloat()
 
             val previous = levels[b]
@@ -829,15 +888,27 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
+        // 预热期间以及音频还没有真正出声时（各频段都低于噪声门、长期均值尚未建立）
+        // 不发送数据：此时算出来的是一排 0，发出去会让界面从占位动画突然掉到 0，
+        // 等第一帧有效数据再接管，视觉上是直接跳到正常高度
+        if (warming) return
+        var baselineReady = false
+        for (b in 0 until bandCount) {
+            if (averages[b] >= 0.0) {
+                baselineReady = true
+                break
+            }
+        }
+        if (!baselineReady) return
+
         val snapshot = ArrayList<Double>(bandCount)
         for (b in 0 until bandCount) {
             snapshot.add(levels[b].toDouble())
         }
 
-        if (eventSink == null) return
-        runOnUiThread {
-            eventSink?.success(snapshot)
-        }
+        // Visualizer 的采集回调本身就 post 在创建它的主线程 Handler 上，
+        // 这里直接下发，省掉一次多余的线程切换
+        eventSink?.success(snapshot)
     }
 
     override fun onDestroy() {

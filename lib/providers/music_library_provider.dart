@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../models/scan_options.dart';
 import '../models/song_model.dart';
+import '../services/app_logger.dart';
 import '../services/music_library_service.dart';
 import '../utils/file_existence.dart';
 import '../utils/pinyin_utils.dart';
@@ -57,11 +58,13 @@ class MusicLibraryProvider with ChangeNotifier {
       _excludePaths = await _service.getExcludePaths();
       _blacklist = await _service.getBlacklist();
       cached = await _service.loadCachedSongs();
-    } catch (e) {
+    } catch (e, s) {
       _error = e.toString();
+      AppLog.error('加载音乐缓存失败', tag: '音乐', error: e, stackTrace: s);
     }
 
     if (cached.isEmpty) {
+      AppLog.debug('音乐缓存为空，准备重新扫描', tag: '音乐');
       _isLoading = false;
       notifyListeners();
       if (_hasPermission) {
@@ -70,6 +73,7 @@ class MusicLibraryProvider with ChangeNotifier {
       return;
     }
 
+    AppLog.info('从缓存恢复音乐库：${cached.length} 首', tag: '音乐');
     _songs = cached;
     _refreshGroups();
     _filteredSongs = [];
@@ -98,10 +102,12 @@ class MusicLibraryProvider with ChangeNotifier {
   Future<void> loadSongs() async {
     _isLoading = true;
     _error = null;
+    AppLog.info('开始扫描音乐库', tag: '音乐');
     notifyListeners();
 
     try {
       _hasPermission = await _service.requestPermission();
+      AppLog.debug('音乐库存储权限：$_hasPermission', tag: '音乐');
       _songs = await _service.getAllSongs();
       _refreshGroups();
       _customPaths = await _service.getCustomPaths();
@@ -113,8 +119,10 @@ class MusicLibraryProvider with ChangeNotifier {
       _missingPaths.clear();
       _loaded = true;
       await _service.saveSongs(_songs);
-    } catch (e) {
+      AppLog.info('音乐库加载完成：${_songs.length} 首', tag: '音乐');
+    } catch (e, s) {
       _error = e.toString();
+      AppLog.error('音乐库加载失败', tag: '音乐', error: e, stackTrace: s);
     }
 
     _isLoading = false;
@@ -275,9 +283,11 @@ class MusicLibraryProvider with ChangeNotifier {
         _missingPaths.clear();
         _loaded = true;
         await _service.saveSongs(_songs);
+        AppLog.info('按选项扫描音乐完成：${_songs.length} 首', tag: '音乐');
       }
-    } catch (e) {
+    } catch (e, s) {
       _error = e.toString();
+      AppLog.error('按选项扫描音乐失败', tag: '音乐', error: e, stackTrace: s);
     }
 
     _isLoading = false;

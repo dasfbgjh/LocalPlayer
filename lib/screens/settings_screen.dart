@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/theme_provider.dart';
+import '../services/app_log_service.dart';
 import '../services/theme_service.dart';
 import '../widgets/lp_style.dart';
 import '../widgets/lp_toast.dart';
@@ -23,8 +24,7 @@ class SettingsScreen extends StatelessWidget {
         child: Column(
           children: [
             LpPageHeader(
-              title: '主题',
-              subtitle: '主题模式 · 主题颜色',
+              title: '设置',
               onBack: () => Navigator.of(context).pop(),
             ),
             Expanded(
@@ -62,6 +62,25 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 24),
+                  LpGlassCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: ListenableBuilder(
+                      listenable: AppLogService.instance,
+                      builder: (context, _) {
+                        final logService = AppLogService.instance;
+                        return _switchRow(
+                          palette,
+                          title: '悬浮日志窗',
+                          subtitle: logService.visible
+                              ? '已显示，可拖动、缩放与复制'
+                              : '在应用内悬浮显示运行日志，便于排查问题',
+                          value: logService.visible,
+                          onChanged: logService.setVisible,
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 24),
                   Center(
                     child: Text(
                       '本地播放器 · 本地音乐',
@@ -76,6 +95,57 @@ class SettingsScreen extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _switchRow(
+    LpPalette palette, {
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: palette.divider, width: 0.6),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.developer_mode, size: 18, color: palette.accent),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: value,
+            activeColor: palette.accent,
+            onChanged: onChanged,
+          ),
+        ],
       ),
     );
   }

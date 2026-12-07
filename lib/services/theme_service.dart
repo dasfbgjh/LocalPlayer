@@ -5,6 +5,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_logger.dart';
+
 class ThemeService {
   static const String _themeIndexKey = 'app_theme_index';
   static const String _themeModeKey =
@@ -38,6 +40,7 @@ class ThemeService {
   Future<void> setColorIndex(int index) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_themeIndexKey, index);
+    AppLog.debug('主题色切换为索引：$index', tag: '设置');
   }
 
   Future<String> getThemeMode() async {
@@ -48,6 +51,7 @@ class ThemeService {
   Future<void> setThemeMode(String mode) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_themeModeKey, mode);
+    AppLog.debug('主题模式切换为：$mode', tag: '设置');
   }
 
   Future<Color> getCurrentColor() async {
@@ -81,6 +85,7 @@ class ThemeService {
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_backgroundImageKey, target.path);
+    AppLog.debug('保存背景图：${target.path}', tag: '设置');
     return target.path;
   }
 
@@ -91,6 +96,7 @@ class ThemeService {
     if (path != null && path.isNotEmpty) {
       await _deleteFile(path);
     }
+    AppLog.debug('清除背景图', tag: '设置');
   }
 
   Future<void> _deleteOtherBackgroundImages(String keepPath) async {

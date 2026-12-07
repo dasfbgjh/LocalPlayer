@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/song_model.dart';
+import 'app_logger.dart';
 import 'audio_player_service.dart';
 import 'media_metadata_service.dart';
 import 'playback_coordinator.dart';
@@ -31,6 +32,7 @@ class LpAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    AppLog.info('系统媒体控制：播放', tag: '播放');
     PlaybackCoordinator.instance.musicStarted();
     unawaited(_service.play());
     _broadcastState();
@@ -38,6 +40,7 @@ class LpAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> pause() async {
+    AppLog.info('系统媒体控制：暂停', tag: '播放');
     await _service.pause();
     _broadcastState();
   }
@@ -47,6 +50,7 @@ class LpAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToNext() async {
+    AppLog.info('系统媒体控制：下一首', tag: '播放');
     PlaybackCoordinator.instance.musicStarted();
     await _service.playNext();
     _broadcastState();
@@ -54,6 +58,7 @@ class LpAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToPrevious() async {
+    AppLog.info('系统媒体控制：上一首', tag: '播放');
     PlaybackCoordinator.instance.musicStarted();
     await _service.playPrevious();
     _broadcastState();
@@ -61,10 +66,12 @@ class LpAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    AppLog.info('系统媒体控制：停止', tag: '播放');
     try {
       await _player.stop();
-    } catch (_) {
+    } catch (e) {
       // 未加载音频源时停止会抛异常，忽略即可
+      AppLog.debug('停止时未加载音频源：$e', tag: '播放');
     }
     await super.stop();
   }
@@ -110,7 +117,9 @@ class LpAudioHandler extends BaseAudioHandler {
       final file = File('${artDir.path}/${song.id}.jpg');
       await file.writeAsBytes(bytes, flush: false);
       return Uri.file(file.path);
-    } catch (_) {
+    } catch (e, s) {
+      AppLog.warn('通知栏封面写入失败：${song.title}',
+          tag: '封面', error: e, stackTrace: s);
       return null;
     }
   }

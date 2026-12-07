@@ -3,17 +3,20 @@ import 'dart:io';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import '../models/scan_options.dart';
 import '../models/song_model.dart' as app;
+import 'app_logger.dart';
 import 'media_metadata_service.dart';
 import 'scan_settings_service.dart';
+import 'storage/app_database.dart';
+import 'storage/json_file_store.dart';
 
 class MusicLibraryService {
   final OnAudioQuery _audioQuery = OnAudioQuery();
   final ScanSettingsService _scanSettings = ScanSettingsService();
   static const String _customPathsKey = 'custom_scan_paths';
-  static const String _blacklistKey = 'blacklist_songs';
-  static const String _cacheKey = 'music_library_cache';
+  static const String _cacheFileName = 'music_library';
 
   Future<bool> hasPermission() async {
     if (!Platform.isAndroid) return true;
@@ -70,106 +73,124 @@ class MusicLibraryService {
       _scanSettings.removeExcludePath(path);
 
   Future<List<app.SongModel>> getBlacklist() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getStringList(_blacklistKey) ?? [];
-    final songs = <app.SongModel>[];
-    for (final item in raw) {
-      try {
-        final json = jsonDecode(item) as Map<String, dynamic>;
-        songs.add(app.SongModel.fromJson(json));
-      } catch (_) {}
-    }
-    return songs;
-  }
-
-  Future<List<String>> getBlacklistPaths() async {
-    return (await getBlacklist()).map((song) => song.path).toList();
-  }
-
-  Future<void> addToBlacklist(app.SongModel song) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getStringList(_blacklistKey) ?? [];
-    final exists = raw.any((item) {
-      try {
-        final json = jsonDecode(item) as Map<String, dynamic>;
-        return json['path'] == song.path;
-      } catch (_) {
-        return false;
-      }
-    });
-    if (exists) return;
-    raw.add(jsonEncode(song.toJson()));
-    await prefs.setStringList(_blacklistKey, raw);
-  }
-
-  // 批量移入黑名单：只读写一次存储，跳过已在黑名单中的歌曲
-  Future<void> addManyToBlacklist(List<app.SongModel> songs) async {
-    if (songs.isEmpty) return;
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getStringList(_blacklistKey) ?? [];
-
-    final existingPaths = <String>{};
-    for (final item in raw) {
-      try {
-        final json = jsonDecode(item) as Map<String, dynamic>;
-        final path = json['path'];
-        if (path is String) existingPaths.add(path);
-      } catch (_) {}
-    }
-
-    var changed = false;
-    for (final song in songs) {
-      if (!existingPaths.add(song.path)) continue;
-      raw.add(jsonEncode(song.toJson()));
-      changed = true;
-    }
-    if (changed) await prefs.setStringList(_blacklistKey, raw);
-  }
-
-  Future<void> removeFromBlacklist(String path) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getStringList(_blacklistKey) ?? [];
-    raw.removeWhere((item) {
-      try {
-        final json = jsonDecode(item) as Map<String, dynamic>;
-        return json['path'] == path;
-      } catch (_) {
-        return true;
-      }
-    });
-    await prefs.setStringList(_blacklistKey, raw);
-  }
-
-  Future<List<app.SongModel>> loadCachedSongs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_cacheKey);
-    if (raw == null || raw.isEmpty) return [];
     try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
+      final db = await AppDatabase.instance;
+      final rows = await db.query('blacklist_songs', orderBy: 'created_at ASC');
       final songs = <app.SongModel>[];
-      for (final item in decoded) {
-        if (item is Map<String, dynamic>) {
-          songs.add(app.SongModel.fromJson(item));
-        }
+      for (final row in rows) {
+        final song = _songFromData(row['data']);
+        if (song != null) songs.add(song);
       }
       return songs;
-    } catch (_) {
+    } catch (e, s) {
+      AppLog.warn('读取歌曲黑名单失败', tag: '音乐', error: e, stackTrace: s);
       return [];
     }
   }
 
-  Future<void> saveSongs(List<app.SongModel> songs) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _cacheKey,
-      jsonEncode(songs.map((song) => song.toJson()).toList()),
+  Future<List<String>> getBlacklistPaths() async {
+    try {
+      final db = await AppDatabase.instance;
+      final rows = await db.query('blacklist_songs', columns: ['path']);
+      return [for (final row in rows) row['path'] as String];
+    } catch (e, s) {
+      AppLog.warn('读取黑名单路径失败', tag: '音乐', error: e, stackTrace: s);
+      return [];
+    }
+  }
+
+  Future<void> addToBlacklist(app.SongModel song) async {
+    try {
+      final db = await AppDatabase.instance;
+      await db.insert(
+        'blacklist_songs',
+        _blacklistRow(song, DateTime.now().millisecondsSinceEpoch),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      AppLog.debug('移入黑名单：${song.title}', tag: '音乐');
+    } catch (e, s) {
+      AppLog.warn('移入黑名单失败：${song.title}', tag: '音乐', error: e, stackTrace: s);
+    }
+  }
+
+  // 批量移入黑名单：一次事务内批量插入，主键/路径冲突的歌曲自动跳过
+  Future<void> addManyToBlacklist(List<app.SongModel> songs) async {
+    if (songs.isEmpty) return;
+    try {
+      final db = await AppDatabase.instance;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (var i = 0; i < songs.length; i++) {
+          batch.insert(
+            'blacklist_songs',
+            _blacklistRow(songs[i], now + i),
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+      AppLog.debug('批量移入黑名单：${songs.length} 首', tag: '音乐');
+    } catch (e, s) {
+      AppLog.warn('批量移入黑名单失败', tag: '音乐', error: e, stackTrace: s);
+    }
+  }
+
+  Future<void> removeFromBlacklist(String path) async {
+    try {
+      final db = await AppDatabase.instance;
+      await db.delete(
+        'blacklist_songs',
+        where: 'path = ?',
+        whereArgs: [path],
+      );
+      AppLog.debug('移出黑名单：$path', tag: '音乐');
+    } catch (e, s) {
+      AppLog.warn('移出黑名单失败：$path', tag: '音乐', error: e, stackTrace: s);
+    }
+  }
+
+  Map<String, Object> _blacklistRow(app.SongModel song, int createdAt) {
+    return {
+      'song_id': song.id,
+      'path': song.path,
+      'data': jsonEncode(song.toJson()),
+      'created_at': createdAt,
+    };
+  }
+
+  app.SongModel? _songFromData(Object? data) {
+    if (data is! String || data.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        return app.SongModel.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<app.SongModel>> loadCachedSongs() async {
+    final items = await JsonFileStore.readList(_cacheFileName);
+    final songs = <app.SongModel>[];
+    for (final item in items) {
+      try {
+        songs.add(app.SongModel.fromJson(item));
+      } catch (_) {}
+    }
+    AppLog.debug('从缓存加载歌曲：${songs.length} 首', tag: '音乐');
+    return songs;
+  }
+
+  Future<void> saveSongs(List<app.SongModel> songs) {
+    AppLog.debug('保存歌曲缓存：${songs.length} 首', tag: '音乐');
+    return JsonFileStore.writeList(
+      _cacheFileName,
+      [for (final song in songs) song.toJson()],
     );
   }
 
-  Future<void> clearCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_cacheKey);
-  }
+  Future<void> clearCache() => JsonFileStore.delete(_cacheFileName);
 
   Future<List<app.SongModel>> scanWithOptions(
     List<String> paths, {
@@ -247,7 +268,10 @@ class MusicLibraryService {
           if (song != null) songs.add(song);
         }
       }
-    } catch (_) {}
+      AppLog.debug('扫描音乐目录 $path：${songs.length} 首', tag: '音乐');
+    } catch (e, s) {
+      AppLog.warn('扫描音乐目录失败：$path', tag: '音乐', error: e, stackTrace: s);
+    }
 
     return songs;
   }
@@ -306,6 +330,7 @@ class MusicLibraryService {
         }
       }
     }
+    AppLog.debug('音乐库扫描完成：共 ${songs.length} 首', tag: '音乐');
 
     return songs;
   }

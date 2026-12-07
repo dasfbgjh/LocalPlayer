@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song_model.dart';
 import '../models/play_mode.dart';
+import 'app_logger.dart';
 import 'playback_state_service.dart';
 
 class AudioPlayerService {
@@ -81,6 +82,7 @@ class AudioPlayerService {
     final prefs = await SharedPreferences.getInstance();
     final savedMode = prefs.getInt('playMode') ?? 0;
     _playMode = PlayMode.values[savedMode];
+    AppLog.info('音频播放服务初始化，播放模式：${_playMode.displayName}', tag: '播放');
 
     _player.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed) {
@@ -123,7 +125,10 @@ class AudioPlayerService {
   // 恢复上次的队列与曲目，只准备音频源并定位，不自动播放
   Future<void> _restorePlaybackState() async {
     final snapshot = await PlaybackStateService.load();
-    if (snapshot == null) return;
+    if (snapshot == null) {
+      AppLog.debug('没有可恢复的播放现场', tag: '播放');
+      return;
+    }
 
     final songs = snapshot.songs;
     var index = snapshot.index;
@@ -151,8 +156,14 @@ class AudioPlayerService {
       // 文件被替换成更短的版本时，避免恢复到超出结尾的位置
       if (duration != null && position > duration) position = duration;
       await _player.seek(position);
-    } catch (_) {
+      AppLog.info(
+        '恢复上次播放：${song.title}，位置 ${position.inSeconds}s',
+        tag: '播放',
+      );
+    } catch (e, s) {
       // 文件可能已被删除，保留队列但把进度归零
+      AppLog.warn('恢复上次播放失败，进度归零：${song.title}',
+          tag: '播放', error: e, stackTrace: s);
       _lastSavedSongId = -1;
       _lastSavedPositionMs = -1;
       unawaited(PlaybackStateService.saveProgress(
@@ -225,9 +236,11 @@ class AudioPlayerService {
       );
       if (applied == true) {
         _equalizerSessionId = id;
+        AppLog.debug('均衡器已下发：会话 $id，启用=$_equalizerEnabled', tag: '均衡器');
       }
-    } catch (_) {
+    } catch (e, s) {
       // Equalizer is unavailable on this platform or device.
+      AppLog.warn('均衡器下发失败：会话 $id', tag: '均衡器', error: e, stackTrace: s);
     }
   }
 
@@ -236,15 +249,23 @@ class AudioPlayerService {
     _equalizerSessionId = null;
     try {
       await _equalizerChannel.invokeMethod<bool>('clearEqualizer');
-    } catch (_) {
+    } catch (e) {
       // Equalizer is unavailable on this platform or device.
+      AppLog.debug('清除原生均衡器失败：$e', tag: '均衡器');
     }
   }
 
   Future<void> setQueue(List<SongModel> songs, {int startIndex = 0}) async {
     _queue = songs;
     _currentIndex = startIndex;
-    if (songs.isEmpty) return;
+    if (songs.isEmpty) {
+      AppLog.debug('设置播放队列为空', tag: '播放');
+      return;
+    }
+    AppLog.info(
+      '设置播放队列：共 ${songs.length} 首，从 ${songs[startIndex].title} 开始',
+      tag: '播放',
+    );
 
     _ensureNotificationPermission();
 
@@ -267,6 +288,7 @@ class AudioPlayerService {
     _playSuppressed = false;
     _songController.add(song);
     _isLoadingSource = true;
+    AppLog.info('开始加载音频：${song.title}', tag: '播放');
     try {
       await _player.setAudioSource(_buildAudioSource(song));
       // 新曲目从 0 开始，直接写 0 而不是读 position，避免读到上一首的残留位置
@@ -278,8 +300,11 @@ class AudioPlayerService {
         positionMs: 0,
       ));
       if (!_playSuppressed) unawaited(_player.play());
-    } catch (e) {
+      AppLog.debug('音频加载完成：${song.title}', tag: '播放');
+    } catch (e, s) {
       // Handle error silently
+      AppLog.error('音频加载失败：${song.title}（${song.path}）',
+          tag: '播放', error: e, stackTrace: s);
     } finally {
       _isLoadingSource = false;
     }
@@ -294,11 +319,13 @@ class AudioPlayerService {
 
   Future<void> play() async {
     _playSuppressed = false;
+    AppLog.debug('继续播放：${currentSong?.title}', tag: '播放');
     await _player.play();
   }
 
   Future<void> pause() async {
     _playSuppressed = true;
+    AppLog.debug('暂停播放：${currentSong?.title}', tag: '播放');
     await _player.pause();
     // 暂停是强杀前最常见的停留点，立即落盘一次
     _persistProgress(force: true);
@@ -313,6 +340,7 @@ class AudioPlayerService {
   }
 
   Future<void> seek(Duration position) async {
+    AppLog.debug('跳转进度：${position.inSeconds}s', tag: '播放');
     await _player.seek(position);
   }
 
@@ -325,18 +353,22 @@ class AudioPlayerService {
         // 单曲循环只约束"自动播完"的行为，手动下一曲按列表循环处理，
         // 否则按键会变成把当前歌曲从头重播，用户无法切到下一首
         _currentIndex = (_currentIndex + 1) % _queue.length;
+        AppLog.debug('下一首：${_queue[_currentIndex].title}', tag: '播放');
         await _loadAndPlay(_queue[_currentIndex]);
         return true;
       case PlayMode.shuffle:
         _advanceShuffle();
+        AppLog.debug('下一首（随机）：${_queue[_currentIndex].title}', tag: '播放');
         await _loadAndPlay(_queue[_currentIndex]);
         return true;
       case PlayMode.sequential:
         if (_currentIndex + 1 < _queue.length) {
           _currentIndex += 1;
+          AppLog.debug('下一首：${_queue[_currentIndex].title}', tag: '播放');
           await _loadAndPlay(_queue[_currentIndex]);
           return true;
         }
+        AppLog.debug('已到列表末尾，停止播放', tag: '播放');
         await _player.pause();
         return false;
     }
@@ -346,6 +378,7 @@ class AudioPlayerService {
     if (_queue.isEmpty) return false;
 
     if (_player.position.inSeconds > 3) {
+      AppLog.debug('从头播放当前歌曲：${currentSong?.title}', tag: '播放');
       await _player.seek(Duration.zero);
       return true;
     }
@@ -359,19 +392,23 @@ class AudioPlayerService {
             ? _shufflePosition - 1
             : _shuffleOrder.length - 1;
         _currentIndex = _shuffleOrder[_shufflePosition];
+        AppLog.debug('上一首（随机）：${_queue[_currentIndex].title}', tag: '播放');
         await _loadAndPlay(_queue[_currentIndex]);
         return true;
       case PlayMode.sequential:
         if (_currentIndex > 0) {
           _currentIndex -= 1;
+          AppLog.debug('上一首：${_queue[_currentIndex].title}', tag: '播放');
           await _loadAndPlay(_queue[_currentIndex]);
           return true;
         }
+        AppLog.debug('已到列表开头，从头播放', tag: '播放');
         await _player.seek(Duration.zero);
         return false;
       case PlayMode.loop:
       case PlayMode.repeatOne:
         _currentIndex = (_currentIndex - 1 + _queue.length) % _queue.length;
+        AppLog.debug('上一首：${_queue[_currentIndex].title}', tag: '播放');
         await _loadAndPlay(_queue[_currentIndex]);
         return true;
     }
@@ -379,6 +416,7 @@ class AudioPlayerService {
 
   Future<void> playAtIndex(int index) async {
     if (index < 0 || index >= _queue.length) return;
+    AppLog.info('播放指定曲目：${_queue[index].title}（第 ${index + 1} 首）', tag: '播放');
 
     _currentIndex = index;
     if (_playMode == PlayMode.shuffle) {
@@ -398,6 +436,7 @@ class AudioPlayerService {
 
   Future<void> setPlayMode(PlayMode mode) async {
     _playMode = mode;
+    AppLog.info('播放模式切换为：${mode.displayName}', tag: '播放');
     if (mode == PlayMode.shuffle) {
       _rebuildShuffleOrder(startIndex: _currentIndex);
     }
@@ -411,7 +450,9 @@ class AudioPlayerService {
 
   void _onSongComplete() {
     if (_isLoadingSource) return;
+    AppLog.debug('当前曲目播放结束：${currentSong?.title}', tag: '播放');
     if (_playMode == PlayMode.repeatOne) {
+      AppLog.debug('单曲循环，重新播放', tag: '播放');
       _player.seek(Duration.zero);
       _player.play();
     } else {
@@ -455,6 +496,7 @@ class AudioPlayerService {
 
   Future<void> addToQueue(SongModel song) async {
     _queue.add(song);
+    AppLog.debug('加入播放队列：${song.title}', tag: '播放');
     unawaited(PlaybackStateService.saveQueue(_queue, _currentIndex));
   }
 
@@ -462,11 +504,13 @@ class AudioPlayerService {
   Future<void> addAllToQueue(List<SongModel> songs) async {
     if (songs.isEmpty) return;
     _queue.addAll(songs);
+    AppLog.debug('批量加入播放队列：${songs.length} 首', tag: '播放');
     unawaited(PlaybackStateService.saveQueue(_queue, _currentIndex));
   }
 
   Future<void> removeFromQueue(int index) async {
     if (index < 0 || index >= _queue.length) return;
+    AppLog.debug('移出播放队列：${_queue[index].title}', tag: '播放');
     _queue.removeAt(index);
     if (index < _currentIndex) {
       _currentIndex--;
@@ -482,6 +526,7 @@ class AudioPlayerService {
   }
 
   Future<void> clearQueue() async {
+    AppLog.info('清空播放队列', tag: '播放');
     await _player.stop();
     _queue.clear();
     _currentIndex = 0;
@@ -493,6 +538,7 @@ class AudioPlayerService {
   }
 
   void dispose() {
+    AppLog.debug('释放音频播放服务', tag: '播放');
     _stateSaveTimer?.cancel();
     _stateSaveTimer = null;
     _audioSessionSub?.cancel();

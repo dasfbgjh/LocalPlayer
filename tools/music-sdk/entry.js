@@ -1,18 +1,24 @@
 import kw from './lx/src/renderer/utils/musicSdk/kw/musicSearch.js';
 import kwTipSearch from './lx/src/renderer/utils/musicSdk/kw/tipSearch.js';
 import kwLyric from './lx/src/renderer/utils/musicSdk/kw/lyric.js';
+import kwSongList from './lx/src/renderer/utils/musicSdk/kw/songList.js';
 import kg from './lx/src/renderer/utils/musicSdk/kg/musicSearch.js';
 import kgTipSearch from './lx/src/renderer/utils/musicSdk/kg/tipSearch.js';
 import kgLyric from './lx/src/renderer/utils/musicSdk/kg/lyric.js';
+import kgSongList from './lx/src/renderer/utils/musicSdk/kg/songList.js';
 import mg from './lx/src/renderer/utils/musicSdk/mg/musicSearch.js';
 import mgTipSearch from './lx/src/renderer/utils/musicSdk/mg/tipSearch.js';
 import mgLyric from './lx/src/renderer/utils/musicSdk/mg/lyric.js';
+import mgSongList from './lx/src/renderer/utils/musicSdk/mg/songList.js';
 import tx from './lx/src/renderer/utils/musicSdk/tx/musicSearch.js';
 import txTipSearch from './lx/src/renderer/utils/musicSdk/tx/tipSearch.js';
 import txLyric from './lx/src/renderer/utils/musicSdk/tx/lyric.js';
+import txSongList from './lx/src/renderer/utils/musicSdk/tx/songList.js';
 import wy from './lx/src/renderer/utils/musicSdk/wy/musicSearch.js';
 import wyTipSearch from './lx/src/renderer/utils/musicSdk/wy/tipSearch.js';
 import wyLyric from './lx/src/renderer/utils/musicSdk/wy/lyric.js';
+// 网易歌单的分类、列表、详情依赖 RSA/linuxapi 转发，浏览器环境不可用，改用适配层
+import wySongList from './adapters/wy-songList.js';
 
 // 各平台歌词模块的入参形态不一致，这里统一成 (songInfo) => requestObj
 const LYRIC_APIS = {
@@ -35,6 +41,53 @@ const sourceMap = {};
 SOURCES.forEach(item => {
     sourceMap[item.id] = item.api;
 });
+
+// 歌单模块：各平台都暴露 sortList / getTags / getList / getListDetail / search
+const SONG_LIST_APIS = {
+    kw: kwSongList,
+    kg: kgSongList,
+    tx: txSongList,
+    wy: wySongList,
+    mg: mgSongList
+};
+
+function songListApi(id) {
+    const api = SONG_LIST_APIS[id];
+    if (!api) return Promise.reject(new Error('不支持的歌单源：' + id));
+    return Promise.resolve(api);
+}
+
+// 排序方式：各平台为静态数组，直接返回拷贝，避免页面误改源码对象
+function getSongListSorts(id) {
+    const api = SONG_LIST_APIS[id];
+    return api && Array.isArray(api.sortList) ? api.sortList.map(item => ({ name: item.name, id: item.id })) : [];
+}
+
+function getSongListTags(id) {
+    return songListApi(id).then(api => api.getTags());
+}
+
+function getSongLists(id, sortId, tagId, page) {
+    return songListApi(id).then(api => api.getList(sortId, tagId, page));
+}
+
+// 歌单详情分页：多数平台把 page 作为第二个入参，
+// QQ 音乐的第二入参是重试次数且一次返回全部歌曲，需要单独处理
+const DETAIL_PAGED = ['kw', 'kg', 'wy', 'mg'];
+
+function getSongListDetail(id, listId, page) {
+    if (!listId) return Promise.reject(new Error('缺少歌单 ID'));
+    return songListApi(id).then(api => {
+        const target = page > 0 ? page : 1;
+        return DETAIL_PAGED.includes(id) ? api.getListDetail(listId, target) : api.getListDetail(listId);
+    });
+}
+
+function searchSongLists(id, keyword, page = 1, limit = 20) {
+    const text = String(keyword == null ? '' : keyword).trim();
+    if (!text) return Promise.reject(new Error('搜索内容不能为空'));
+    return songListApi(id).then(api => api.search(text, page, limit));
+}
 
 function search(id, keyword, page = 1, limit) {
     const api = sourceMap[id];
@@ -183,7 +236,8 @@ const musicSdk = {
         id: item.id,
         name: item.name,
         tipSearch: !!item.tipSearch,
-        lyric: !!LYRIC_APIS[item.id]
+        lyric: !!LYRIC_APIS[item.id],
+        songList: !!SONG_LIST_APIS[item.id]
     })),
     kw,
     kg,
@@ -196,7 +250,12 @@ const musicSdk = {
     cancelTipSearch,
     getLyric,
     getLyricOnce,
-    cancelLyric
+    cancelLyric,
+    getSongListSorts,
+    getSongListTags,
+    getSongLists,
+    getSongListDetail,
+    searchSongLists
 };
 
 globalThis.musicSdk = musicSdk;

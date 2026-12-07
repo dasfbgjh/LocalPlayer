@@ -14,6 +14,7 @@ import 'artists_screen.dart';
 import 'equalizer_screen.dart';
 import 'favorites_screen.dart';
 import 'folders_screen.dart';
+import 'music_downloaded_screen.dart';
 import 'online_music_screen.dart';
 import 'playlists_screen.dart';
 import 'recently_played_screen.dart';
@@ -87,6 +88,16 @@ class HomeMusicTab extends StatelessWidget {
                 subtitle: '在线搜索音乐',
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const OnlineMusicScreen()),
+                ),
+              ),
+              LpMenuRow(
+                icon: Icons.download_done,
+                title: '下载管理',
+                subtitle: '管理已下载的音乐文件',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MusicDownloadedScreen(),
+                  ),
                 ),
               ),
               LpMenuRow(

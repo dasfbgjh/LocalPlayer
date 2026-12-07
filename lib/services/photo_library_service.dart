@@ -1,16 +1,17 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/photo_model.dart';
+import 'app_logger.dart';
 import 'media_metadata_service.dart';
+import 'storage/json_file_store.dart';
 
 class PhotoLibraryService {
   static const String _customPathsKey = 'photo_custom_scan_paths';
   static const String _excludePathsKey = 'photo_exclude_paths';
-  static const String _cacheKey = 'photo_library_cache';
+  static const String _cacheFileName = 'photo_library';
 
   static const List<String> _photoExtensions = [
     '.jpg',
@@ -90,35 +91,26 @@ class PhotoLibraryService {
   }
 
   Future<List<PhotoModel>> loadCachedPhotos() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_cacheKey);
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
-      final photos = <PhotoModel>[];
-      for (final item in decoded) {
-        if (item is Map<String, dynamic>) {
-          photos.add(PhotoModel.fromJson(item));
-        }
-      }
-      return photos;
-    } catch (_) {
-      return [];
+    final items = await JsonFileStore.readList(_cacheFileName);
+    final photos = <PhotoModel>[];
+    for (final item in items) {
+      try {
+        photos.add(PhotoModel.fromJson(item));
+      } catch (_) {}
     }
+    AppLog.debug('从缓存加载图片：${photos.length} 张', tag: '图片');
+    return photos;
   }
 
-  Future<void> savePhotos(List<PhotoModel> photos) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _cacheKey,
-      jsonEncode(photos.map((photo) => photo.toJson()).toList()),
+  Future<void> savePhotos(List<PhotoModel> photos) {
+    AppLog.debug('保存图片缓存：${photos.length} 张', tag: '图片');
+    return JsonFileStore.writeList(
+      _cacheFileName,
+      [for (final photo in photos) photo.toJson()],
     );
   }
 
-  Future<void> clearCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_cacheKey);
-  }
+  Future<void> clearCache() => JsonFileStore.delete(_cacheFileName);
 
   Future<List<PhotoModel>> getAllPhotos() async {
     final excludePaths = await getExcludePaths();
@@ -133,6 +125,7 @@ class PhotoLibraryService {
     for (final photo in photos) {
       if (seen.add(photo.path)) merged.add(photo);
     }
+    AppLog.debug('图片库扫描完成：共 ${merged.length} 张', tag: '图片');
     return merged;
   }
 
@@ -175,7 +168,10 @@ class PhotoLibraryService {
           if (photo != null) photos.add(photo);
         }
       }
-    } catch (_) {}
+      AppLog.debug('扫描图片目录 $path：${photos.length} 张', tag: '图片');
+    } catch (e, s) {
+      AppLog.warn('扫描图片目录失败：$path', tag: '图片', error: e, stackTrace: s);
+    }
 
     return photos;
   }

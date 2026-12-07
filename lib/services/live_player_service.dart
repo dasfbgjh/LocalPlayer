@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'app_logger.dart';
+
 // 直播播放页构建：把 hls.js 内联进本地播放页，
 // 页面 origin 取自直播源地址，使 m3u8 请求变为同源请求，避免跨域限制。
 class LivePlayerService {
@@ -19,6 +21,7 @@ class LivePlayerService {
   static String? _injectSource;
 
   static Future<String> buildHlsPage(String streamUrl) async {
+    AppLog.debug('构建 HLS 直播页：$streamUrl', tag: '直播');
     _pageTemplate ??= await rootBundle.loadString(_pageAsset);
     _hlsSource ??= await rootBundle.loadString(_hlsAsset);
 
@@ -52,6 +55,7 @@ class LivePlayerService {
   // 直链视频（mp4 等）包装页：WebView 直接打开媒体文件的行为各机型不一致，
   // 统一包一层带 <video> 的本地页面，让 inject.js 与轮询兜底都有确定的作用对象。
   static Future<String> buildVideoPage(String streamUrl) async {
+    AppLog.debug('构建直链视频页：$streamUrl', tag: '直播');
     _videoTemplate ??= await rootBundle.loadString(_videoAsset);
 
     final sourceLine = 'var src = ${jsonEncode(streamUrl)};';

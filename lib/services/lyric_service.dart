@@ -1,5 +1,6 @@
 import 'dart:io';
 import '../models/lyric_model.dart';
+import 'app_logger.dart';
 
 class LyricService {
   static const List<String> _lyricExtensions = ['.lrc', '.txt'];
@@ -13,13 +14,17 @@ class LyricService {
       if (await file.exists()) {
         try {
           final content = await file.readAsString();
-          return LyricModel.parse(content);
-        } catch (e) {
+          final lyric = LyricModel.parse(content);
+          AppLog.debug('加载歌词：$lrcPath（${lyric.lines.length} 行）', tag: '歌词');
+          return lyric;
+        } catch (e, s) {
+          AppLog.warn('解析歌词失败：$lrcPath', tag: '歌词', error: e, stackTrace: s);
           return null;
         }
       }
     }
 
+    AppLog.debug('未找到歌词文件：$basePath', tag: '歌词');
     return null;
   }
 
@@ -45,8 +50,10 @@ class LyricService {
       }
 
       await file.writeAsString(buffer.toString());
+      AppLog.info('保存歌词：$lrcPath（${lyric.lines.length} 行）', tag: '歌词');
       return true;
-    } catch (e) {
+    } catch (e, s) {
+      AppLog.warn('保存歌词失败：$songPath', tag: '歌词', error: e, stackTrace: s);
       return false;
     }
   }

@@ -26,6 +26,9 @@ dependencies:
   
   # Local storage
   shared_preferences: ^2.2.2
+
+  # 用户数据（歌单/收藏/黑名单/播放现场）用 SQLite 存储
+  sqflite: ^2.3.3
   
   # Path utilities
   path: ^1.9.0

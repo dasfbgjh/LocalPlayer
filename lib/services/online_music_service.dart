@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'app_logger.dart';
+
 // 在线音乐页构建与请求代理：
 // 页面内的 globalThis.lx（洛雪音乐自定义源规范）由 lx_host.js 提供，
 // 其中 lx.request 统一转发到 Dart 侧 HttpClient 执行，规避 WebView 的跨域限制。
@@ -59,6 +61,7 @@ class OnlineMusicService {
 
     final client = HttpClient()..connectionTimeout = timeout;
     try {
+      AppLog.debug('在线音乐代理请求：$method $url', tag: '在线音乐');
       final request =
           await client.openUrl(method, Uri.parse(url)).timeout(timeout);
       headers.forEach((key, value) {
@@ -70,6 +73,10 @@ class OnlineMusicService {
       final response = await request.close().timeout(timeout);
       final bytes = await response.fold<List<int>>(
           <int>[], (buffer, chunk) => buffer..addAll(chunk)).timeout(timeout);
+      AppLog.debug(
+        '在线音乐代理响应：$method $url -> ${response.statusCode}（${bytes.length} 字节）',
+        tag: '在线音乐',
+      );
 
       final responseHeaders = <String, String>{};
       response.headers.forEach((name, values) {

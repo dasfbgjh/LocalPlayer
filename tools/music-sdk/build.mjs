@@ -19,6 +19,9 @@ const shimPlugin = {
             if (p === '@renderer/utils') return shim('renderer-utils.js');
             if (/^(\.\.\/)+index(\.ts|\.js)?$/.test(p)) return shim('renderer-utils.js');
             if (/^(\.\.\/)+request(\.js)?$/.test(p)) return shim('request.js');
+            // 适配层从 lx 目录外部引用这两个模块，按完整路径再兜底一次
+            if (/\/renderer\/utils\/index(\.ts|\.js)?$/.test(p)) return shim('renderer-utils.js');
+            if (/\/renderer\/utils\/request(\.js)?$/.test(p)) return shim('request.js');
             return null;
         });
     }

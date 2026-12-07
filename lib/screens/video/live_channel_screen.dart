@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../../models/live_channel.dart';
+import '../../services/app_logger.dart';
 import '../../services/live_player_service.dart';
 import '../../services/player_layout_service.dart';
 import '../../widgets/lp_style.dart';
@@ -201,9 +202,20 @@ class _LiveChannelScreenState extends State<LiveChannelScreen> {
     return NavigationDecision.prevent;
   }
 
-  // 页面内 console 输出（含未捕获异常）经 WebView 回调转发到宿主日志
+  // 页面内 console 输出（含未捕获异常）经 WebView 回调转发到宿主日志，
+  // 按 console 级别映射到对应的 AppLog 方法，便于在悬浮窗中区分严重程度
   void _onConsoleMessage(JavaScriptConsoleMessage message) {
-    debugPrint('[直播][${message.level.name}] ${message.message}');
+    switch (message.level) {
+      case JavaScriptLogLevel.error:
+        AppLog.error(message.message, tag: '直播');
+      case JavaScriptLogLevel.warning:
+        AppLog.warn(message.message, tag: '直播');
+      case JavaScriptLogLevel.debug:
+        AppLog.debug(message.message, tag: '直播');
+      case JavaScriptLogLevel.info:
+      case JavaScriptLogLevel.log:
+        AppLog.info(message.message, tag: '直播');
+    }
   }
 
   void _onWebResourceError(WebResourceError error) {

@@ -1,9 +1,7 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/playlist_model.dart';
-import '../../models/song_model.dart';
-import '../../providers/player_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../widgets/lp_search_page.dart';
 import '../../widgets/lp_song_list.dart';
@@ -11,7 +9,7 @@ import '../../widgets/lp_song_sort.dart';
 import '../../widgets/lp_style.dart';
 import '../../widgets/lp_toast.dart';
 import '../../widgets/mini_player.dart';
-import '../../widgets/song_detail_sheet.dart';
+import '../../widgets/song_actions.dart';
 
 class PlaylistsScreen extends StatelessWidget {
   const PlaylistsScreen({super.key});
@@ -356,98 +354,16 @@ class _PlaylistDetailScreenState extends State<_PlaylistDetailScreen> {
           songs: playlist.songs,
           controller: _sort,
           query: query,
-          onMoreTap: (song) => _showSongOptions(context, song, playlist),
+          onMoreTap: (song) => showSongOptionsSheet(
+            context,
+            song,
+            addToPlaylist: false,
+            extras: [SongOption.removeFromPlaylist(playlist.id)],
+          ),
           enableSelection: true,
-          extraActions: [
-            LpBatchAction(
-              icon: Icons.remove_circle_outline,
-              label: '移出歌单',
-              danger: true,
-              onTap: (selected) async {
-                await context.read<PlaylistProvider>().removeSongsFromPlaylist(
-                      playlist.id,
-                      selected.map((song) => song.id).toSet(),
-                    );
-                if (!context.mounted) return;
-                LpToast.show(context, '已从歌单移除 ${selected.length} 首');
-              },
-            ),
-          ],
+          extraActions: [SongBatchAction.removeFromPlaylist(playlist.id)],
         );
       },
-    );
-  }
-
-  void _showSongOptions(
-    BuildContext context,
-    SongModel song,
-    PlaylistModel playlist,
-  ) {
-    final playlistProvider = context.read<PlaylistProvider>();
-    final palette = LpPalette.of(context);
-
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                song.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                song.artist,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.playlist_play_rounded),
-              title: const Text('加入播放队列'),
-              onTap: () {
-                context.read<PlayerProvider>().addToQueue(song);
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已添加到播放队列')),
-                );
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.info_outline),
-              title: const Text('详情'),
-              onTap: () {
-                Navigator.pop(ctx);
-                showSongDetailSheet(context, song);
-              },
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.remove_circle_outline,
-                color: palette.danger,
-              ),
-              title: Text(
-                '从歌单移除',
-                style: TextStyle(color: palette.danger),
-              ),
-              onTap: () {
-                playlistProvider.removeSongFromPlaylist(playlist.id, song.id);
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已从歌单移除')),
-                );
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
     );
   }
 }

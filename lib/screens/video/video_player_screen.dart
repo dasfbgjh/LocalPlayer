@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
@@ -90,6 +91,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     super.initState();
     _videoProvider = context.read<VideoPlayerProvider>();
     _videoProvider.addListener(_syncKeepScreenOn);
+    _videoProvider.addListener(_syncActiveVideo);
     _activePath = widget.video.path;
     _playlist = _resolvePlaylist();
     _loadSystemLevels();
@@ -111,6 +113,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   void dispose() {
     _hideTimer?.cancel();
     _videoProvider.removeListener(_syncKeepScreenOn);
+    _videoProvider.removeListener(_syncActiveVideo);
     // 离开页面必须恢复系统息屏策略，后台继续播放时不占用常亮
     if (_keepScreenOn) {
       _keepScreenOn = false;
@@ -176,6 +179,32 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     if (enabled == _keepScreenOn) return;
     _keepScreenOn = enabled;
     unawaited(PlayerSystemService.setKeepScreenOn(enabled));
+  }
+
+  // 播放器自己切到下一个视频（如播完自动续播）时，同步页面内的高亮与标题
+  void _syncActiveVideo() {
+    final playing = _video.currentVideo;
+    if (playing == null || playing.path == _activePath) return;
+    if (!mounted) return;
+    // 通知可能发生在构建过程中，推迟到帧末再更新，避免 setState 冲突
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _applyActiveVideo(playing);
+      });
+      return;
+    }
+    _applyActiveVideo(playing);
+  }
+
+  void _applyActiveVideo(VideoModel video) {
+    if (video.path == _activePath) return;
+    setState(() {
+      _activePath = video.path;
+      _seekPreview = null;
+      _showVerticalIndicator = false;
+    });
   }
 
   void _applySpeed(double speed) {

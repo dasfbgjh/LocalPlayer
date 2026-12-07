@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_logger.dart';
+
 enum PlaybackSource { music, video }
 
 // 音乐与视频播放的互斥协调者：
@@ -22,6 +24,7 @@ class PlaybackCoordinator extends ChangeNotifier {
   void musicStarted() {
     if (_active == PlaybackSource.music) return;
     _active = PlaybackSource.music;
+    AppLog.debug('播放来源切换为音乐，暂停视频', tag: '播放');
     final pause = pauseVideo;
     if (pause != null) unawaited(pause());
     notifyListeners();
@@ -30,6 +33,7 @@ class PlaybackCoordinator extends ChangeNotifier {
   void videoStarted() {
     if (_active == PlaybackSource.video) return;
     _active = PlaybackSource.video;
+    AppLog.debug('播放来源切换为视频，暂停音乐', tag: '视频');
     final pause = pauseMusic;
     if (pause != null) unawaited(pause());
     notifyListeners();
@@ -39,6 +43,7 @@ class PlaybackCoordinator extends ChangeNotifier {
   void musicCleared() {
     if (_active != PlaybackSource.music) return;
     _active = null;
+    AppLog.debug('音乐队列已清空，释放活跃来源', tag: '播放');
     notifyListeners();
   }
 
@@ -46,6 +51,7 @@ class PlaybackCoordinator extends ChangeNotifier {
   void videoCleared() {
     if (_active != PlaybackSource.video) return;
     _active = null;
+    AppLog.debug('视频播放已关闭，释放活跃来源', tag: '视频');
     notifyListeners();
   }
 }

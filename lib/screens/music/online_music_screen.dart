@@ -6,13 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import '../../services/app_logger.dart';
 import '../../services/lx_source_service.dart';
 import '../../services/music_download_manager.dart';
 import '../../services/online_music_service.dart';
 import '../../widgets/lp_style.dart';
-import '../../widgets/lp_toast.dart';
 import 'lx_sources_screen.dart';
-import 'music_downloads_screen.dart';
+import 'music_download_tasks_screen.dart';
 
 // 在线音乐：WebView 承载在线音乐页，页面通过 globalThis.lx 驱动自定义音源脚本，
 // 音源脚本内的网络请求统一由 Dart 侧代理执行；音源脚本的增删与选中由宿主管理。
@@ -28,8 +28,6 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
   // 下次进入直接复用同一份实例，搜索结果、播放状态都保持原样。
   static WebViewController? _sharedController;
   static bool _pageLoaded = false;
-  // 上次退出时未要求保留内容，下次进入需要重新加载页面
-  static bool _needReload = false;
   // 页面回调固定委托给当前活跃的 State，复用控制器时仍能正常回包
   static _OnlineMusicScreenState? _active;
 
@@ -37,8 +35,6 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
   Future<LxSourceStore>? _storeFuture;
   bool _loading = true;
   String? _error;
-  // 仅右上角按钮走「保留内容」退出，左侧返回与系统返回都会重置页面
-  bool _keepOnExit = false;
   // 已同步给页面的深浅模式，避免依赖变化时重复下发
   Brightness? _syncedBrightness;
 
@@ -52,16 +48,9 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
 
     final controller = _sharedController;
     if (controller != null) {
-      if (_needReload) {
-        // 上次是普通返回，复用原生 WebView 但重新加载页面，内容回到初始状态
-        _needReload = false;
-        _loading = true;
-        unawaited(_prepare(controller));
-      } else {
-        // 复用上次留下的页面，搜索结果与播放状态都还在
-        _loading = !_pageLoaded;
-        unawaited(_resumeIfNeeded());
-      }
+      // 复用上次留下的页面，搜索结果与播放状态都还在
+      _loading = !_pageLoaded;
+      unawaited(_resumeIfNeeded());
       return;
     }
 
@@ -104,37 +93,10 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
 
   @override
   void dispose() {
-    // 仅解除当前 State 的委托，控制器与原生 WebView 继续保留
+    // 仅解除当前 State 的委托，控制器与原生 WebView 继续保留，
+    // 页面状态（含播放）原样保留，下次进入直接复用
     if (identical(_active, this)) _active = null;
-
-    if (!_keepOnExit) {
-      // 普通返回不保留：标记下次重载，并立刻停止页面里的播放
-      _needReload = true;
-      _pageLoaded = false;
-      unawaited(_stopPageAudio());
-    }
     super.dispose();
-  }
-
-  // 右上角按钮：标记本次退出需要保留页面内容
-  void _backKeepingContent() {
-    _keepOnExit = true;
-    Navigator.of(context).pop();
-    LpToast.show(context, '保留内容返回');
-  }
-
-  // 页面离开后仍在后台出声，普通返回时先静音
-  Future<void> _stopPageAudio() async {
-    final controller = _sharedController;
-    if (controller == null) return;
-    try {
-      await controller.runJavaScript(
-        "(function(){var p=document.getElementById('player');"
-        'if(!p)return;p.pause();p.removeAttribute("src");p.load();})();',
-      );
-    } catch (_) {
-      // 页面已销毁时忽略
-    }
   }
 
   WebViewController _createController() {
@@ -286,9 +248,20 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
     }
   }
 
-  // 页面内 console 输出（含未捕获异常）经 WebView 回调转发到宿主日志
+  // 页面内 console 输出（含未捕获异常）经 WebView 回调转发到宿主日志，
+  // 按 console 级别映射到对应的 AppLog 方法，便于在悬浮窗中区分严重程度
   void _onConsoleMessage(JavaScriptConsoleMessage message) {
-    debugPrint('[在线音乐][${message.level.name}] ${message.message}');
+    switch (message.level) {
+      case JavaScriptLogLevel.error:
+        AppLog.error(message.message, tag: '在线音乐');
+      case JavaScriptLogLevel.warning:
+        AppLog.warn(message.message, tag: '在线音乐');
+      case JavaScriptLogLevel.debug:
+        AppLog.debug(message.message, tag: '在线音乐');
+      case JavaScriptLogLevel.info:
+      case JavaScriptLogLevel.log:
+        AppLog.info(message.message, tag: '在线音乐');
+    }
   }
 
   // 页面启动阶段向宿主请求 index.css 源码字符串
@@ -358,7 +331,7 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
     }
   }
 
-  // 页面请求下载：宿主登记下载任务，进度与结果统一在下载管理页展示
+  // 页面请求下载：宿主登记下载任务，进度与结果统一在下载任务页展示
   void _handleDownload(Map<String, dynamic> payload) {
     final url = payload['url']?.toString() ?? '';
     if (url.isEmpty) return;
@@ -378,7 +351,7 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
     );
   }
 
-  // 页面取地址失败时也落一条失败记录，用户能在下载管理页看到原因
+  // 页面取地址失败时也落一条失败记录，用户能在下载任务页看到原因
   void _handleDownloadFailed(Map<String, dynamic> payload) {
     final song = (payload['song'] as Map?)?.cast<String, dynamic>() ??
         const <String, dynamic>{};
@@ -419,7 +392,7 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
     if (id == null || store.selectedId == id) return;
     _store = store.copyWith(selectedId: id);
     _storeFuture = Future.value(_store);
-    await LxSourceService.save(_store);
+    await LxSourceService.saveSelectedId(id);
   }
 
   // jsonEncode 不转义 U+2028/U+2029，旧版 WebView 会当作换行导致脚本中断
@@ -473,10 +446,6 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
               title: '在线音乐',
               onBack: () => Navigator.of(context).pop(),
               actions: [
-                LpIconButton(
-                  icon: Icons.keyboard_arrow_down,
-                  onPressed: _backKeepingContent,
-                ),
                 _DownloadEntry(onTap: _openDownloads),
                 LpIconButton(
                   icon: Icons.tune,
@@ -494,7 +463,7 @@ class _OnlineMusicScreenState extends State<OnlineMusicScreen> {
   // 右上角入口：打开独立的下载任务列表页
   Future<void> _openDownloads() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const MusicDownloadsScreen()),
+      MaterialPageRoute(builder: (_) => const MusicDownloadTasksScreen()),
     );
   }
 
@@ -544,7 +513,7 @@ class _DownloadEntry extends StatelessWidget {
           clipBehavior: Clip.none,
           children: [
             LpIconButton(
-              icon: Icons.download_outlined,
+              icon: Icons.downloading_outlined,
               onPressed: onTap,
             ),
             if (active > 0)

@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/scan_options.dart';
+import 'app_logger.dart';
 
 class ScanSettingsService {
   static const String _excludeShortSongsKey = 'scan_exclude_short_songs';
@@ -25,6 +26,7 @@ class ScanSettingsService {
     await prefs.setBool(_excludeAmrMidKey, options.excludeAmrMid);
     await prefs.setBool(_excludeHiddenKey, options.excludeHiddenFolders);
     await prefs.setInt(_minDurationKey, options.minDurationSeconds);
+    AppLog.debug('保存扫描设置：最短时长 ${options.minDurationSeconds}s', tag: '设置');
   }
 
   Future<List<String>> getExcludePaths() async {

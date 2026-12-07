@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../models/song_model.dart' as app;
 import '../models/video_model.dart';
 import '../providers/theme_provider.dart';
+import '../services/app_logger.dart';
 import '../services/audio_spectrum_service.dart';
 import '../services/media_metadata_service.dart';
 import '../services/video_library_service.dart';
@@ -1154,9 +1155,13 @@ class LpSpectrumBars extends StatefulWidget {
 
 class _LpSpectrumBarsState extends State<LpSpectrumBars>
     with TickerProviderStateMixin {
+  // 超过该时长没有收到频谱数据，认为采集已经失效，回退到占位动画
+  static const Duration _staleTimeout = Duration(seconds: 2);
+
   late final AnimationController _wave;
   late final AnimationController _activity;
   StreamSubscription<List<double>>? _levelSubscription;
+  Timer? _staleTimer;
   List<double>? _levels;
 
   @override
@@ -1171,9 +1176,7 @@ class _LpSpectrumBarsState extends State<LpSpectrumBars>
       duration: const Duration(milliseconds: 360),
       value: widget.isPlaying ? 1 : 0,
     );
-    if (widget.isPlaying) {
-      _wave.repeat();
-    }
+    _syncWaveAnimation();
     _activity.addStatusListener((status) {
       if (status == AnimationStatus.dismissed) {
         _wave.stop();
@@ -1182,10 +1185,34 @@ class _LpSpectrumBarsState extends State<LpSpectrumBars>
 
     final spectrum = AudioSpectrumService.instance;
     spectrum.activate();
-    _levelSubscription = spectrum.levels.listen((levels) {
-      if (!mounted) return;
-      setState(() => _levels = levels);
-    });
+    _levelSubscription = spectrum.levels.listen(_handleLevels);
+  }
+
+  // 有真实数据时柱子由数据驱动，停掉占位动画可以省掉每秒 60 次的重绘；
+  // 数据中断（缺少麦克风权限、原生启动失败）时恢复占位动画，界面不会静止
+  void _syncWaveAnimation() {
+    final usePlaceholder = _levels == null;
+    if (widget.isPlaying && usePlaceholder) {
+      if (!_wave.isAnimating) _wave.repeat();
+    } else if (_wave.isAnimating) {
+      _wave.stop();
+    }
+  }
+
+  void _handleLevels(List<double> levels) {
+    if (!mounted) return;
+    _staleTimer?.cancel();
+    _staleTimer = Timer(_staleTimeout, _handleLevelsStale);
+    setState(() => _levels = levels);
+    _syncWaveAnimation();
+  }
+
+  void _handleLevelsStale() {
+    _staleTimer = null;
+    if (!mounted || _levels == null) return;
+    AppLog.warn('频谱数据中断，回退到占位动画', tag: '频谱');
+    setState(() => _levels = null);
+    _syncWaveAnimation();
   }
 
   @override
@@ -1193,18 +1220,18 @@ class _LpSpectrumBarsState extends State<LpSpectrumBars>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isPlaying == widget.isPlaying) return;
     if (widget.isPlaying) {
-      if (!_wave.isAnimating) {
-        _wave.repeat();
-      }
       _activity.forward();
     } else {
       _activity.reverse();
     }
+    _syncWaveAnimation();
   }
 
   @override
   void dispose() {
+    _staleTimer?.cancel();
     _levelSubscription?.cancel();
+    AudioSpectrumService.instance.deactivate();
     _wave.dispose();
     _activity.dispose();
     super.dispose();

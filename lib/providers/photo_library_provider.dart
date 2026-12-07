@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/photo_model.dart';
+import '../services/app_logger.dart';
 import '../services/photo_library_service.dart';
 import '../utils/file_existence.dart';
 
@@ -58,11 +59,13 @@ class PhotoLibraryProvider with ChangeNotifier {
       _customPaths = await _service.getCustomPaths();
       _excludePaths = await _service.getExcludePaths();
       cached = await _service.loadCachedPhotos();
-    } catch (e) {
+    } catch (e, s) {
       _error = e.toString();
+      AppLog.error('加载图片缓存失败', tag: '图片', error: e, stackTrace: s);
     }
 
     if (cached.isEmpty) {
+      AppLog.debug('图片缓存为空，准备重新扫描', tag: '图片');
       _isLoading = false;
       notifyListeners();
       if (_hasPermission) {
@@ -71,6 +74,7 @@ class PhotoLibraryProvider with ChangeNotifier {
       return;
     }
 
+    AppLog.info('从缓存恢复图片库：${cached.length} 张', tag: '图片');
     _photos = cached;
     _filteredPhotos = [];
     _searchQuery = '';
@@ -98,10 +102,12 @@ class PhotoLibraryProvider with ChangeNotifier {
   Future<void> loadPhotos() async {
     _isLoading = true;
     _error = null;
+    AppLog.info('开始扫描图片库', tag: '图片');
     notifyListeners();
 
     try {
       _hasPermission = await _service.requestPermission();
+      AppLog.debug('图片库存储权限：$_hasPermission', tag: '图片');
       _photos = await _service.getAllPhotos();
       _customPaths = await _service.getCustomPaths();
       _excludePaths = await _service.getExcludePaths();
@@ -111,8 +117,10 @@ class PhotoLibraryProvider with ChangeNotifier {
       _missingPaths.clear();
       _loaded = true;
       await _service.savePhotos(_photos);
-    } catch (e) {
+      AppLog.info('图片库加载完成：${_photos.length} 张', tag: '图片');
+    } catch (e, s) {
       _error = e.toString();
+      AppLog.error('图片库加载失败', tag: '图片', error: e, stackTrace: s);
     }
 
     _isLoading = false;

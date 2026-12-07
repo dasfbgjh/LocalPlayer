@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/app_logger.dart';
 import '../services/theme_service.dart';
 import '../widgets/lp_style.dart';
 
@@ -31,6 +32,10 @@ class ThemeProvider with ChangeNotifier {
     _primaryColor = await _service.getCurrentColor();
     _themeMode = await _service.getThemeMode();
     _backgroundImage = await _service.getBackgroundImage();
+    AppLog.debug(
+      '加载主题：模式 $_themeMode，色索引 $_colorIndex，背景图 ${_backgroundImage != null}',
+      tag: '设置',
+    );
     notifyListeners();
   }
 
